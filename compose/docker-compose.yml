@@ -1,0 +1,173 @@
+# Local lakehouse lab. Run through the justfile, which loads versions.env and ../.env.
+# Profiles: core (phase 1). governance, semantic and ai come in later phases.
+name: lakehouse
+
+x-lake-env: &lake-env
+  POLARIS_URI: http://polaris:8181/api/catalog
+  POLARIS_CLIENT_ID: ${POLARIS_ROOT_CLIENT_ID}
+  POLARIS_CLIENT_SECRET: ${POLARIS_ROOT_CLIENT_SECRET}
+  LAKE_CATALOG: ${LAKE_CATALOG}
+  S3_ENDPOINT: http://storage:8333
+  S3_REGION: ${S3_REGION}
+  S3_ACCESS_KEY: ${S3_ACCESS_KEY}
+  S3_SECRET_KEY: ${S3_SECRET_KEY}
+
+services:
+  # ---------- storage ----------
+  storage:
+    image: chrislusf/seaweedfs:${SEAWEEDFS_TAG}
+    entrypoint: ["/bin/sh", "/lab/entrypoint.sh"]
+    environment:
+      S3_ACCESS_KEY: ${S3_ACCESS_KEY}
+      S3_SECRET_KEY: ${S3_SECRET_KEY}
+    volumes:
+      - ./storage/entrypoint.sh:/lab/entrypoint.sh:ro
+      - storage-data:/data
+    ports: ["8333:8333"]
+    mem_limit: 1g
+    healthcheck:
+      test: ["CMD-SHELL", "wget -q -O /dev/null http://127.0.0.1:9333/cluster/healthz && wget -q -O /dev/null http://127.0.0.1:8333/healthz"]
+      interval: 3s
+      timeout: 5s
+      retries: 40
+    profiles: [core]
+
+  storage-init:   # one-shot: creates the lake bucket
+    image: amazon/aws-cli:${AWS_CLI_TAG}
+    depends_on:
+      storage: { condition: service_healthy }
+    environment:
+      AWS_ACCESS_KEY_ID: ${S3_ACCESS_KEY}
+      AWS_SECRET_ACCESS_KEY: ${S3_SECRET_KEY}
+      AWS_REGION: ${S3_REGION}
+      AWS_ENDPOINT_URL: http://storage:8333
+    entrypoint: ["/bin/sh", "-c"]
+    command: ["aws s3api head-bucket --bucket ${LAKE_BUCKET} 2>/dev/null || aws s3 mb s3://${LAKE_BUCKET}"]
+    profiles: [core]
+
+  # ---------- catalog ----------
+  catalog-db:
+    image: postgres:${POSTGRES_TAG}
+    environment:
+      POSTGRES_DB: polaris
+      POSTGRES_USER: polaris
+      POSTGRES_PASSWORD: ${POLARIS_DB_PASSWORD}
+    volumes:
+      - catalog-db-data:/var/lib/postgresql/data
+      - ./catalog-db/init.sql:/docker-entrypoint-initdb.d/10-polaris-schema.sql:ro
+    mem_limit: 512m
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U polaris -d polaris"]
+      interval: 2s
+      timeout: 5s
+      retries: 30
+    profiles: [core]
+
+  polaris-bootstrap:   # one-shot: creates the realm and root principal in Postgres
+    image: apache/polaris-admin-tool:${POLARIS_TAG}
+    depends_on:
+      catalog-db: { condition: service_healthy }
+    environment: &polaris-db-env
+      POLARIS_PERSISTENCE_TYPE: relational-jdbc
+      POLARIS_PERSISTENCE_RELATIONAL_JDBC_DATABASE_TYPE: postgresql
+      QUARKUS_DATASOURCE_JDBC_URL: jdbc:postgresql://catalog-db:5432/polaris
+      QUARKUS_DATASOURCE_USERNAME: polaris
+      QUARKUS_DATASOURCE_PASSWORD: ${POLARIS_DB_PASSWORD}
+    command:
+      - bootstrap
+      - --realm=POLARIS
+      - --credential=POLARIS,${POLARIS_ROOT_CLIENT_ID},${POLARIS_ROOT_CLIENT_SECRET}
+    profiles: [core]
+
+  polaris:   # Iceberg REST catalog
+    image: apache/polaris:${POLARIS_TAG}
+    depends_on:
+      polaris-bootstrap: { condition: service_completed_successfully }
+      storage-init: { condition: service_completed_successfully }
+    environment:
+      <<: *polaris-db-env
+      POLARIS_REALM_CONTEXT_REALMS: POLARIS
+      QUARKUS_OTEL_SDK_DISABLED: "true"
+      # Polaris writes table metadata files itself, so it needs storage keys.
+      AWS_ACCESS_KEY_ID: ${S3_ACCESS_KEY}
+      AWS_SECRET_ACCESS_KEY: ${S3_SECRET_KEY}
+      AWS_REGION: ${S3_REGION}
+    ports: ["8181:8181"]
+    mem_limit: 1536m
+    healthcheck:
+      test: ["CMD", "curl", "--fail", "-s", "-o", "/dev/null", "http://localhost:8182/q/health"]
+      interval: 3s
+      timeout: 5s
+      retries: 40
+    profiles: [core]
+
+  polaris-setup:   # one-shot: catalog, grants, namespaces
+    image: alpine/curl:${CURL_TAG}
+    depends_on:
+      polaris: { condition: service_healthy }
+    environment:
+      POLARIS_ROOT_CLIENT_ID: ${POLARIS_ROOT_CLIENT_ID}
+      POLARIS_ROOT_CLIENT_SECRET: ${POLARIS_ROOT_CLIENT_SECRET}
+      LAKE_CATALOG: ${LAKE_CATALOG}
+      LAKE_BUCKET: ${LAKE_BUCKET}
+      S3_REGION: ${S3_REGION}
+    volumes:
+      - ./polaris/setup.sh:/lab/setup.sh:ro
+    entrypoint: ["/bin/sh", "/lab/setup.sh"]
+    profiles: [core]
+
+  # ---------- compute ----------
+  spark:   # ingestion; Iceberg REST client
+    build:
+      context: ./spark
+      args:
+        SPARK_TAG: ${SPARK_TAG}
+        ICEBERG_VERSION: ${ICEBERG_VERSION}
+        ICEBERG_SPARK_RUNTIME: ${ICEBERG_SPARK_RUNTIME}
+    image: lakehouse/spark:${SPARK_TAG}-iceberg${ICEBERG_VERSION}
+    depends_on:
+      polaris-setup: { condition: service_completed_successfully }
+    environment: *lake-env
+    volumes:
+      - ../ingest:/work/ingest:ro
+      - ../scripts:/work/scripts:ro
+      - ../data:/work/data:ro
+    working_dir: /work
+    mem_limit: 4g
+    profiles: [core]
+
+  trino:   # SQL engine for dbt, Ontop and the AI harness
+    image: trinodb/trino:${TRINO_TAG}
+    depends_on:
+      polaris-setup: { condition: service_completed_successfully }
+    environment: *lake-env
+    volumes:
+      - ./trino/catalog:/etc/trino/catalog:ro
+    ports: ["8080:8080"]
+    mem_limit: 4g
+    healthcheck:
+      test: ["CMD-SHELL", "trino --execute 'SELECT 1' > /dev/null 2>&1"]
+      interval: 5s
+      timeout: 10s
+      retries: 40
+    profiles: [core]
+
+  tools:   # DuckDB + Trino client, for checks and small queries
+    build:
+      context: ./tools
+      args:
+        PYTHON_TAG: ${PYTHON_TAG}
+        DUCKDB_VERSION: ${DUCKDB_VERSION}
+        TRINO_PY_VERSION: ${TRINO_PY_VERSION}
+    image: lakehouse/tools:duckdb${DUCKDB_VERSION}
+    depends_on:
+      polaris-setup: { condition: service_completed_successfully }
+    environment: *lake-env
+    volumes:
+      - ../scripts:/work/scripts:ro
+    mem_limit: 2g
+    profiles: [core]
+
+volumes:
+  storage-data:
+  catalog-db-data:

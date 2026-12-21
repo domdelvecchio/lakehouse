@@ -1,0 +1,14 @@
+# Secrets
+.env
+kaggle.json
+
+# Data
+data/
+
+# Tool output
+target/
+dbt_packages/
+logs/
+__pycache__/
+.venv/
+*.pyc
