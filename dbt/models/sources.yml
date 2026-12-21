@@ -1,0 +1,17 @@
+version: 2
+
+sources:
+  - name: bronze
+    database: lake
+    schema: bronze
+    description: Olist CSVs loaded as-is by ingest/load_bronze.py. Every column is text.
+    tables:
+      - name: customers
+      - name: geolocation
+      - name: order_items
+      - name: order_payments
+      - name: order_reviews
+      - name: orders
+      - name: products
+      - name: sellers
+      - name: product_category_name_translation

@@ -1,0 +1,27 @@
+name: olist
+version: "1.0.0"
+profile: olist
+config-version: 2
+
+model-paths: ["models"]
+seed-paths: ["seeds"]
+test-paths: ["tests"]
+macro-paths: ["macros"]
+target-path: target
+clean-targets: [target, logs]
+
+flags:
+  require_certificate_validation: true   # silences dbt-trino's legacy SSL warning (we use plain HTTP)
+
+models:
+  olist:
+    +materialized: table
+    +on_table_exists: replace      # CREATE OR REPLACE TABLE on Iceberg
+    silver:
+      +schema: silver
+    gold:
+      +schema: gold
+
+seeds:
+  olist:
+    +schema: silver

@@ -1,0 +1,23 @@
+version: 2
+
+seeds:
+  - name: brazil_states
+    description: The 27 Brazilian federative units and the IBGE macro-region each belongs to.
+    config:
+      column_types: { state_code: varchar, state_name: varchar, region_name: varchar }
+    columns:
+      - name: state_code
+        data_tests: [unique, not_null]
+      - name: region_name
+        data_tests:
+          - accepted_values:
+              arguments:
+                values: [Norte, Nordeste, Centro-Oeste, Sudeste, Sul]
+
+  - name: category_translation_additions
+    description: English names for the two product categories missing from Olist's translation table.
+    config:
+      column_types: { product_category_name: varchar, product_category_name_english: varchar }
+    columns:
+      - name: product_category_name
+        data_tests: [unique, not_null]

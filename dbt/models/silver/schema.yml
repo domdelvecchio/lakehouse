@@ -1,0 +1,117 @@
+version: 2
+
+models:
+  - name: customers
+    description: Typed customers. One row per customer_id, which Olist issues per order.
+    data_tests:
+      - row_count_equals: { arguments: { compare_to: "source('bronze', 'customers')" } }
+    columns:
+      - name: customer_id
+        data_tests: [unique, not_null]
+      - name: customer_unique_id
+        description: The person. One person can have several customer_id values.
+        data_tests: [not_null]
+      - name: state_code
+        data_tests:
+          - relationships: { arguments: { to: "ref('brazil_states')", field: state_code } }
+
+  - name: orders
+    description: Typed orders, every status.
+    data_tests:
+      - row_count_equals: { arguments: { compare_to: "source('bronze', 'orders')" } }
+    columns:
+      - name: order_id
+        data_tests: [unique, not_null]
+      - name: customer_id
+        data_tests:
+          - not_null
+          - relationships: { arguments: { to: "ref('customers')", field: customer_id } }
+      - name: order_status
+        data_tests:
+          - accepted_values:
+              arguments:
+                values: [created, approved, invoiced, processing, shipped, delivered, canceled, unavailable]
+      - name: purchased_at
+        data_tests: [not_null]
+
+  - name: order_items
+    description: Typed order item lines.
+    data_tests:
+      - row_count_equals: { arguments: { compare_to: "source('bronze', 'order_items')" } }
+      - unique: { arguments: { column_name: "order_id || '-' || cast(order_item_id as varchar)" } }
+    columns:
+      - name: order_id
+        data_tests:
+          - relationships: { arguments: { to: "ref('orders')", field: order_id } }
+      - name: product_id
+        data_tests:
+          - relationships: { arguments: { to: "ref('products')", field: product_id } }
+      - name: seller_id
+        data_tests:
+          - relationships: { arguments: { to: "ref('sellers')", field: seller_id } }
+      - name: item_price
+        data_tests:
+          - not_null
+          - expression_is_true: { arguments: { expression: "item_price >= 0" } }
+
+  - name: order_payments
+    description: Typed payments. Several per order are possible.
+    data_tests:
+      - row_count_equals: { arguments: { compare_to: "source('bronze', 'order_payments')" } }
+      - unique: { arguments: { column_name: "order_id || '-' || cast(payment_sequential as varchar)" } }
+    columns:
+      - name: order_id
+        data_tests:
+          - relationships: { arguments: { to: "ref('orders')", field: order_id } }
+      - name: payment_type
+        data_tests:
+          - accepted_values:
+              arguments:
+                values: [credit_card, boleto, voucher, debit_card, not_defined]
+
+  - name: order_reviews
+    description: Typed reviews. Unique on (review_id, order_id); review_id alone repeats.
+    data_tests:
+      - row_count_equals: { arguments: { compare_to: "source('bronze', 'order_reviews')" } }
+      - unique: { arguments: { column_name: "review_id || '-' || order_id" } }
+    columns:
+      - name: order_id
+        data_tests:
+          - relationships: { arguments: { to: "ref('orders')", field: order_id } }
+      - name: review_score
+        data_tests:
+          - not_null
+          - accepted_values: { arguments: { values: [1, 2, 3, 4, 5], quote: false } }
+
+  - name: product_categories
+    columns:
+      - name: category_name_pt
+        data_tests: [unique, not_null]
+      - name: category_name_en
+        data_tests: [not_null]
+
+  - name: products
+    data_tests:
+      - row_count_equals: { arguments: { compare_to: "source('bronze', 'products')" } }
+      - expression_is_true:
+          arguments: { expression: "category_name_pt is null or category_name_en is not null" }
+          config: { description: Every product with a category has an English category name. }
+    columns:
+      - name: product_id
+        data_tests: [unique, not_null]
+
+  - name: sellers
+    data_tests:
+      - row_count_equals: { arguments: { compare_to: "source('bronze', 'sellers')" } }
+    columns:
+      - name: seller_id
+        data_tests: [unique, not_null]
+      - name: state_code
+        data_tests:
+          - relationships: { arguments: { to: "ref('brazil_states')", field: state_code } }
+
+  - name: geolocation
+    description: One row per zip code prefix, averaged coordinates.
+    columns:
+      - name: zip_code_prefix
+        data_tests: [unique, not_null]

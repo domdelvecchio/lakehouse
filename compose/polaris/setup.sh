@@ -1,6 +1,6 @@
 #!/bin/sh
 # Creates the lake catalog and the medallion namespaces in Polaris.
-# Safe to run again: existing objects are left as they are.
+# Safe to run again: existing objects are kept; catalog properties are re-applied.
 set -eu
 
 POLARIS=http://polaris:8181
@@ -33,7 +33,12 @@ expect() { # expect "allowed codes" actual what
 # 1. Catalog with credential vending: Polaris calls AssumeRole on SeaweedFS's STS for
 #    the LakeData role, scoped to each table's location, and hands the temporary
 #    credentials and the storage endpoint to engines. Engines need no S3 config.
-#    An existing catalog is not changed; `just nuke` to recreate it.
+#    Catalog properties are re-applied to an existing catalog; storage settings are
+#    not (`just nuke` to recreate the catalog after changing them).
+#
+#    drop-with-purge: DROP TABLE from Trino (and dbt seeds) also deletes the table's
+#    files. Polaris refuses such drops unless the catalog allows them.
+PROPS="{ \"default-base-location\": \"$BASE\", \"polaris.config.drop-with-purge.enabled\": \"true\" }"
 code=$(api GET "/api/management/v1/catalogs/$CATALOG")
 if [ "$code" = 404 ]; then
   code=$(api POST /api/management/v1/catalogs "{
@@ -41,7 +46,7 @@ if [ "$code" = 404 ]; then
       \"name\": \"$CATALOG\",
       \"type\": \"INTERNAL\",
       \"readOnly\": false,
-      \"properties\": { \"default-base-location\": \"$BASE\" },
+      \"properties\": $PROPS,
       \"storageConfigInfo\": {
         \"storageType\": \"S3\",
         \"allowedLocations\": [\"$BASE\"],
@@ -57,6 +62,10 @@ if [ "$code" = 404 ]; then
   expect "200 201" "$code" "create catalog $CATALOG"
 else
   expect "200" "$code" "catalog $CATALOG exists"
+  version=$(sed -n 's/.*"entityVersion" *: *\([0-9]*\).*/\1/p' /tmp/resp)
+  code=$(api PUT "/api/management/v1/catalogs/$CATALOG" \
+    "{ \"currentEntityVersion\": $version, \"properties\": $PROPS }")
+  expect "200" "$code" "update catalog properties"
 fi
 
 # 2. Let the catalog_admin role (held by root's service_admin role) manage tables.

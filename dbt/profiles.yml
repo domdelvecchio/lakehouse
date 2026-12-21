@@ -1,0 +1,14 @@
+# dbt runs in the tools container (just dbt ...). Trino has no login yet (phase 3 adds it).
+olist:
+  target: local
+  outputs:
+    local:
+      type: trino
+      method: none
+      user: dbt
+      host: trino
+      port: 8080
+      http_scheme: http
+      database: lake        # Trino catalog backed by Polaris
+      schema: silver
+      threads: 4
