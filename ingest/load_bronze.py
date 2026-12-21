@@ -13,21 +13,11 @@ import csv
 import sys
 from pathlib import Path
 
+from olist_tables import TABLES  # CSV file -> bronze table
 from pyspark.sql import SparkSession
 from pyspark.sql import functions as F
 
 RAW = Path("/work/data/raw/olist")
-TABLES = {
-    "olist_customers_dataset.csv": "customers",
-    "olist_geolocation_dataset.csv": "geolocation",
-    "olist_order_items_dataset.csv": "order_items",
-    "olist_order_payments_dataset.csv": "order_payments",
-    "olist_order_reviews_dataset.csv": "order_reviews",
-    "olist_orders_dataset.csv": "orders",
-    "olist_products_dataset.csv": "products",
-    "olist_sellers_dataset.csv": "sellers",
-    "product_category_name_translation.csv": "product_category_name_translation",
-}
 
 
 def csv_record_count(path: Path) -> int:

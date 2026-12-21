@@ -1,14 +1,25 @@
 # Local lakehouse lab. Run through the justfile, which loads versions.env and ../.env.
-# Profiles: core (phase 1). governance, semantic and ai come in later phases.
+# Profiles: core (phases 1-2), governance (phase 3: OpenMetadata). semantic and ai come later.
 name: lakehouse
 
-# Everything an engine knows about the lake: the catalog URL and its catalog login.
-# Storage endpoint and short-lived keys are vended by Polaris per table.
+# Everything an engine knows about the lake: the catalog URL. Its catalog login (the
+# engineer or analyst principal) comes from the polaris-creds volume, written by
+# polaris-setup. Storage endpoint and short-lived keys are vended by Polaris per table.
 x-lake-env: &lake-env
   POLARIS_URI: http://polaris:8181/api/catalog
-  POLARIS_CLIENT_ID: ${POLARIS_ROOT_CLIENT_ID}
-  POLARIS_CLIENT_SECRET: ${POLARIS_ROOT_CLIENT_SECRET}
   LAKE_CATALOG: ${LAKE_CATALOG}
+
+x-tools-build: &tools-build
+  context: ./tools
+  args:
+    PYTHON_TAG: ${PYTHON_TAG}
+    DUCKDB_VERSION: ${DUCKDB_VERSION}
+    TRINO_PY_VERSION: ${TRINO_PY_VERSION}
+    KAGGLE_VERSION: ${KAGGLE_VERSION}
+    DBT_CORE_VERSION: ${DBT_CORE_VERSION}
+    DBT_TRINO_VERSION: ${DBT_TRINO_VERSION}
+    BCRYPT_VERSION: ${BCRYPT_VERSION}
+    CRYPTOGRAPHY_VERSION: ${CRYPTOGRAPHY_VERSION}
 
 services:
   # ---------- storage ----------
@@ -91,6 +102,8 @@ services:
       AWS_ACCESS_KEY_ID: ${S3_ACCESS_KEY}
       AWS_SECRET_ACCESS_KEY: ${S3_SECRET_KEY}
       AWS_REGION: ${S3_REGION}
+      # Lets setup re-issue a principal's credentials if the saved copy is lost.
+      polaris.features."ENABLE_CREDENTIAL_RESET": "true"
     ports: ["8181:8181"]
     mem_limit: 1536m
     healthcheck:
@@ -100,7 +113,7 @@ services:
       retries: 40
     profiles: [core]
 
-  polaris-setup:   # one-shot: catalog, grants, namespaces
+  polaris-setup:   # one-shot: catalog, namespaces, roles, grants, engineer and analyst principals
     image: alpine/curl:${CURL_TAG}
     depends_on:
       polaris: { condition: service_healthy }
@@ -112,7 +125,21 @@ services:
       S3_REGION: ${S3_REGION}
     volumes:
       - ./polaris/setup.sh:/lab/setup.sh:ro
+      - polaris-creds:/creds
     entrypoint: ["/bin/sh", "/lab/setup.sh"]
+    profiles: [core]
+
+  trino-auth-init:   # one-shot: Trino's TLS certificate and password file
+    build: *tools-build
+    image: lakehouse/tools:duckdb${DUCKDB_VERSION}-dbt${DBT_TRINO_VERSION}
+    environment:
+      TRINO_ENGINEER_PASSWORD: ${TRINO_ENGINEER_PASSWORD}
+      TRINO_ANALYST_PASSWORD: ${TRINO_ANALYST_PASSWORD}
+      TRINO_OPENMETADATA_PASSWORD: ${TRINO_OPENMETADATA_PASSWORD}
+    volumes:
+      - ./trino/auth_init.py:/lab/auth_init.py:ro
+      - trino-auth:/auth
+    command: ["python", "/lab/auth_init.py"]
     profiles: [core]
 
   # ---------- compute ----------
@@ -131,51 +158,160 @@ services:
       - ../ingest:/work/ingest:ro
       - ../scripts:/work/scripts:ro
       - ../data:/work/data:ro
+      - polaris-creds:/run/polaris-creds:ro
     working_dir: /work
     mem_limit: 4g
     profiles: [core]
 
-  trino:   # SQL engine for dbt, Ontop and the AI harness
+  trino:   # SQL engine for dbt, Ontop and the AI harness. Clients log in over HTTPS on 8443.
     image: trinodb/trino:${TRINO_TAG}
     depends_on:
       polaris-setup: { condition: service_completed_successfully }
-    environment: *lake-env
+      trino-auth-init: { condition: service_completed_successfully }
+    entrypoint: ["/bin/sh", "/lab/entrypoint.sh"]
+    environment:
+      <<: *lake-env
+      TRINO_SHARED_SECRET: ${TRINO_SHARED_SECRET}
     volumes:
+      - ./trino/entrypoint.sh:/lab/entrypoint.sh:ro
       - ./trino/catalog:/etc/trino/catalog:ro
-    ports: ["8080:8080"]
+      - ./trino/etc/config.properties:/etc/trino/config.properties:ro
+      - ./trino/etc/password-authenticator.properties:/etc/trino/password-authenticator.properties:ro
+      - ./trino/etc/access-control.properties:/etc/trino/access-control.properties:ro
+      - ./trino/etc/rules.json:/etc/trino/rules.json:ro
+      - trino-auth:/etc/trino/auth:ro
+      - polaris-creds:/run/polaris-creds:ro
+    ports: ["8443:8443"]
     mem_limit: 4g
     healthcheck:
-      test: ["CMD-SHELL", "trino --execute 'SELECT 1' > /dev/null 2>&1"]
+      test: ["CMD", "/usr/lib/trino/bin/health-check"]
       interval: 5s
       timeout: 10s
       retries: 40
     profiles: [core]
 
-  tools:   # DuckDB + Trino client, for checks and small queries
-    build:
-      context: ./tools
-      args:
-        PYTHON_TAG: ${PYTHON_TAG}
-        DUCKDB_VERSION: ${DUCKDB_VERSION}
-        TRINO_PY_VERSION: ${TRINO_PY_VERSION}
-        KAGGLE_VERSION: ${KAGGLE_VERSION}
-        DBT_CORE_VERSION: ${DBT_CORE_VERSION}
-        DBT_TRINO_VERSION: ${DBT_TRINO_VERSION}
+  tools:   # DuckDB, Trino client, dbt, Kaggle: checks, pipeline steps and small queries
+    build: *tools-build
     image: lakehouse/tools:duckdb${DUCKDB_VERSION}-dbt${DBT_TRINO_VERSION}
     depends_on:
       polaris-setup: { condition: service_completed_successfully }
+      trino-auth-init: { condition: service_completed_successfully }
     environment:
       <<: *lake-env
       KAGGLE_API_TOKEN: ${KAGGLE_API_TOKEN:-}
       DBT_PROFILES_DIR: /work/dbt
+      PYTHONPATH: /work/scripts
+      TRINO_ENGINEER_PASSWORD: ${TRINO_ENGINEER_PASSWORD}
+      TRINO_ANALYST_PASSWORD: ${TRINO_ANALYST_PASSWORD}
     volumes:
       - ../scripts:/work/scripts:ro
       - ../ingest:/work/ingest     # rw: download.py records the checksum manifest
       - ../data:/work/data
       - ../dbt:/work/dbt
+      - trino-auth:/run/trino-auth:ro
+      - polaris-creds:/run/polaris-creds:ro
     mem_limit: 2g
     profiles: [core]
+
+  # ---------- governance (phase 3): OpenMetadata, http://localhost:8585 ----------
+  om-db:
+    image: postgres:${POSTGRES_TAG}
+    environment:
+      POSTGRES_PASSWORD: ${OM_DB_PASSWORD}
+      OM_DB_PASSWORD: ${OM_DB_PASSWORD}
+    volumes:
+      - om-db-data:/var/lib/postgresql/data
+      - ./openmetadata/init-db.sh:/docker-entrypoint-initdb.d/10-openmetadata.sh:ro
+    mem_limit: 512m
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U postgres -d openmetadata_db"]
+      interval: 3s
+      timeout: 5s
+      retries: 30
+    profiles: [governance]
+
+  om-search:
+    image: docker.elastic.co/elasticsearch/elasticsearch:${ELASTICSEARCH_TAG}
+    environment:
+      discovery.type: single-node
+      xpack.security.enabled: "false"
+      ES_JAVA_OPTS: -Xms1g -Xmx1g
+    volumes:
+      - om-search-data:/usr/share/elasticsearch/data
+    mem_limit: 2g
+    healthcheck:
+      test: ["CMD-SHELL", "curl -s http://localhost:9200/_cluster/health | grep -qE '\"status\":\"(green|yellow)\"'"]
+      interval: 5s
+      timeout: 5s
+      retries: 40
+    profiles: [governance]
+
+  om-migrate:   # one-shot: creates or upgrades OpenMetadata's schema
+    image: openmetadata/server:${OPENMETADATA_TAG}
+    depends_on:
+      om-db: { condition: service_healthy }
+      om-search: { condition: service_healthy }
+    environment: &om-env
+      DB_DRIVER_CLASS: org.postgresql.Driver
+      DB_SCHEME: postgresql
+      DB_HOST: om-db
+      DB_PORT: "5432"
+      DB_USER: openmetadata_user
+      DB_USER_PASSWORD: ${OM_DB_PASSWORD}
+      OM_DATABASE: openmetadata_db
+      DB_PARAMS: "allowPublicKeyRetrieval=true&useSSL=false&serverTimezone=UTC"
+      ELASTICSEARCH_HOST: om-search
+      ELASTICSEARCH_PORT: "9200"
+      ELASTICSEARCH_SCHEME: http
+      SEARCH_TYPE: elasticsearch
+      AUTHENTICATION_PROVIDER: basic
+      AUTHORIZER_ADMIN_PRINCIPALS: "[admin]"
+      AUTHORIZER_PRINCIPAL_DOMAIN: open-metadata.org
+      AUTHORIZER_INGESTION_PRINCIPALS: "[ingestion-bot]"
+      SERVER_HOST_API_URL: http://openmetadata:8585/api
+      # No Airflow: ingestion runs on demand with the metadata CLI (just catalog).
+      PIPELINE_SERVICE_CLIENT_ENABLED: "false"
+      SECRET_MANAGER: db
+      FERNET_KEY: ${OM_FERNET_KEY}
+      OPENMETADATA_HEAP_OPTS: -Xmx1G -Xms1G
+    command: ["./bootstrap/openmetadata-ops.sh", "migrate"]
+    profiles: [governance]
+
+  openmetadata:
+    image: openmetadata/server:${OPENMETADATA_TAG}
+    depends_on:
+      om-migrate: { condition: service_completed_successfully }
+    environment: *om-env
+    ports: ["8585:8585"]
+    mem_limit: 2g
+    healthcheck:
+      test: ["CMD", "wget", "-q", "--spider", "http://localhost:8586/healthcheck"]
+      interval: 5s
+      timeout: 5s
+      retries: 60
+    profiles: [governance]
+
+  om-ingest:   # run on demand (just catalog): Trino metadata, dbt lineage, raw-file lineage
+    build:
+      context: ./om-ingest
+      args:
+        OM_PYTHON_TAG: ${OM_PYTHON_TAG}
+        OPENMETADATA_INGESTION_VERSION: ${OPENMETADATA_INGESTION_VERSION}
+    image: lakehouse/om-ingest:${OPENMETADATA_INGESTION_VERSION}
+    environment:
+      OM_ADMIN_PASSWORD: ${OM_ADMIN_PASSWORD}
+      TRINO_OPENMETADATA_PASSWORD: ${TRINO_OPENMETADATA_PASSWORD}
+    volumes:
+      - ../scripts/openmetadata:/work/openmetadata:ro
+      - ../dbt/target:/work/dbt-target:ro
+      - ../ingest:/work/ingest:ro
+      - trino-auth:/run/trino-auth:ro
+    profiles: [ingest]
 
 volumes:
   storage-data:
   catalog-db-data:
+  om-db-data:
+  om-search-data:
+  polaris-creds:   # engineer.env, analyst.env: Polaris logins issued by polaris-setup
+  trino-auth:      # Trino TLS certificate and password file

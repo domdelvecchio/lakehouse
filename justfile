@@ -3,26 +3,30 @@ set windows-shell := ["powershell.exe", "-NoLogo", "-NoProfile", "-Command"]
 
 dc := "docker compose --env-file compose/versions.env --env-file .env -f compose/docker-compose.yml"
 core := dc + " --profile core"
+gov := dc + " --profile core --profile governance"
 
 default:
     @just --list
 
-# Create .env with random secrets (once) and the data folder
+# Create .env, or add new keys from .env.example (random secrets; existing values kept)
 init:
-    @if (-not (Test-Path .env)) { $r = { -join ((48..57 + 97..122) | Get-Random -Count 24 | ForEach-Object { [char]$_ }) }; (Get-Content .env.example) -replace 'change-me-s3', (& $r) -replace 'change-me-db', (& $r) -replace 'change-me-root', (& $r) | Set-Content -Encoding ascii .env; 'Created .env' } else { '.env already exists' }
-    @New-Item -ItemType Directory -Force data | Out-Null
+    @powershell -NoProfile -ExecutionPolicy Bypass -File scripts/init-env.ps1
 
 # Start the core stack and wait until it is healthy
 up: init
     {{core}} up -d --build --wait
 
-# Stop the stack, keep data
-down:
-    {{core}} down
+# Start the core stack plus OpenMetadata (http://localhost:8585)
+up-gov: init
+    {{gov}} up -d --build --wait
 
-# Stop the stack and delete all data volumes
+# Stop the stack (all profiles), keep data
+down:
+    {{gov}} down
+
+# Stop the stack (all profiles) and delete all data volumes
 nuke:
-    {{core}} down -v
+    {{gov}} down -v
 
 # Show service status
 ps:
@@ -61,11 +65,21 @@ sts-check:
 
 # Credentials Polaris vends for bronze.smoke reach that table only (run after smoke)
 scope-check:
-    @$f = New-TemporaryFile; try { {{core}} exec -T tools python scripts/smoke/vend.py bronze smoke | Set-Content -Encoding ascii $f; docker run --rm --network lakehouse_default --env-file $f -v "${PWD}/scripts/smoke:/s:ro" --entrypoint /bin/sh amazon/aws-cli:2.44.5 /s/vended_scope_check.sh lake/bronze/smoke; $code = $LASTEXITCODE } finally { Remove-Item $f }; exit $code
+    @$f = New-TemporaryFile; try { {{core}} exec -T tools python scripts/smoke/vend.py bronze smoke | Set-Content -Encoding ascii $f; docker run --rm --network lakehouse_default --env-file $f -v "${PWD}/scripts/smoke:/s:ro" --entrypoint /bin/sh amazon/aws-cli:2.44.5 /s/vended_scope_check.sh; $code = $LASTEXITCODE } finally { Remove-Item $f }; exit $code
 
-# Interactive SQL shells
-trino:
-    {{core}} exec trino trino --catalog lake
+# Phase 3 exit check: analyst is refused on bronze from Trino and DuckDB, reads gold, cannot write
+access-check:
+    {{core}} exec -T tools python scripts/checks/access_check.py
+    @$f = New-TemporaryFile; try { {{core}} exec -T tools python scripts/smoke/vend.py gold fct_orders analyst | Set-Content -Encoding ascii $f; 'Storage credentials vended to the analyst for gold.fct_orders:'; docker run --rm --network lakehouse_default --env-file $f -v "${PWD}/scripts/smoke:/s:ro" --entrypoint /bin/sh amazon/aws-cli:2.44.5 /s/vended_scope_check.sh read-only; $code = $LASTEXITCODE } finally { Remove-Item $f }; exit $code
+
+# Phase 3: fill OpenMetadata (needs `just up-gov`): Trino metadata, dbt docs and lineage, raw files
+catalog:
+    {{core}} exec -T -w /work/dbt tools dbt docs generate --quiet
+    {{dc}} --profile ingest run --rm om-ingest python openmetadata/catalog.py
+
+# Interactive SQL shells. `just trino` logs in as engineer; `just trino analyst` as analyst.
+trino user="engineer":
+    @$e = Get-Content .env | ConvertFrom-StringData; $cat = @{ engineer = 'lake_engineer'; analyst = 'lake_analyst' }['{{user}}']; {{core}} exec -e TRINO_PASSWORD=$($e['TRINO_{{uppercase(user)}}_PASSWORD']) trino trino --server https://localhost:8443 --truststore-path /etc/trino/auth/trino.crt --user {{user}} --password --catalog $cat
 
 spark-sql:
     {{core}} exec spark /opt/spark/bin/spark-sql

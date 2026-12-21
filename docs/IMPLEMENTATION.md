@@ -12,7 +12,8 @@ Companion to [PLAN.md](PLAN.md). PLAN.md says what the lab is for; this file rec
 | Versions | All pinned in [compose/versions.env](../compose/versions.env) | One place to upgrade |
 | Secrets | `.env` (git-ignored), created by `just init` with random values from `.env.example` | No secret in the repo |
 | Spark | 4.1 with Iceberg 1.12.0 | Newest Spark line with an Iceberg runtime |
-| Access control (phase 3) | Polaris enforces data access. Trino gets one catalog per role, each with its own Polaris principal; Trino only maps users to catalogs | One policy covers every engine, including DuckDB and Spark |
+| Access control (phase 3) | Polaris enforces data access. Trino gets one catalog per role (`lake_engineer`, `lake_analyst`), each with its own Polaris principal; Trino only maps users to catalogs. Trino logins over HTTPS | One policy covers every engine, including DuckDB and Spark |
+| OpenMetadata (phase 3) | Server without Airflow; ingestion on demand with the `metadata` CLI | Saves several GB of memory; ingestion is a step, like `dbt build` |
 | DuckDB | Second read engine from phase 1, through the same Polaris catalog. Read-mostly; Spark and dbt-trino write | Proves compute is swappable; DuckDB is in-process, not a shared server |
 | Gold layer content | **Facts only.** No `revenue`, `is_late` or `is_repeat_customer` columns; amounts are kept separate under explicit names | These three definitions are the semantic traps the lab tests. They are defined in the metrics layer and the ontology, so the AI experiment can show whether those layers help. Pre-computed in gold, they would give the raw condition the answers (see phase 2) |
 
@@ -100,10 +101,62 @@ Reference totals (all orders): items 13,591,643.70; freight 2,251,909.54; paymen
 
 ## Phase 3: governance and discovery
 
-- Polaris principals and roles: `engineer` (all namespaces), `analyst` (silver and gold).
-- Trino: `lake_engineer` and `lake_analyst` catalogs, password login, and a catalog-level rule mapping users to catalogs.
-- OpenMetadata in the `governance` profile, ingesting Trino and dbt artifacts. CSV-to-bronze lineage is added manually.
-- Exit: the analyst is refused on `bronze` from both Trino and DuckDB; lineage shows bronze to gold.
+Commands: `just access-check`, `just up-gov` (core plus OpenMetadata), `just catalog` (fill OpenMetadata), `just trino` / `just trino analyst` (SQL shell as that user).
+
+### Who can do what
+
+| Identity | Where it is defined | Can |
+| --- | --- | --- |
+| Polaris `root` | `.env`, bootstrap | Only `polaris-setup` uses it |
+| Polaris `engineer` (role `engineer_role` → `lake_engineer`) | [compose/polaris/setup.sh](../compose/polaris/setup.sh) | Manage everything in the `lake` catalog. Used by Spark, dbt, Trino's `lake_engineer` catalog, the checks |
+| Polaris `analyst` (role `analyst_role` → `lake_analyst`) | same | List namespaces; read tables in `silver` and `gold`. Nothing in `bronze`, no writes |
+| Trino `engineer` | password in `.env` | Catalogs `lake_engineer`, `lake_analyst` |
+| Trino `analyst` | password in `.env` | Catalog `lake_analyst`, read only |
+| Trino `openmetadata` | password in `.env` | Catalog `lake_engineer`, read only (metadata ingestion) |
+
+Data access is decided once, in Polaris. Trino has only one rule of its own ([compose/trino/etc/rules.json](../compose/trino/etc/rules.json)): which Trino user may use which Trino catalog. Each Trino catalog logs in to Polaris as one principal, so the analyst's limits hold in Trino, in DuckDB and in any other engine. They also hold at the storage level: Polaris vends the analyst read-only credentials scoped to one table.
+
+### How credentials flow
+
+- Polaris generates each principal's client id and secret (its API does not accept a chosen client id). `polaris-setup` creates the principals once and saves their credentials to the `polaris-creds` volume as `engineer.env` and `analyst.env`; engines read them at start. If a saved file is lost, setup resets that principal's credentials (feature `ENABLE_CREDENTIAL_RESET`).
+- Trino accepts passwords only over HTTPS, and so do its Python client and dbt-trino. `trino-auth-init` creates a self-signed certificate (names `trino`, `localhost`) once and rewrites the bcrypt password file from `.env` on every start; both live in the `trino-auth` volume. Clients use port 8443 and trust that certificate. Plain HTTP (8080) stays on inside the network for Trino's internal traffic only.
+- `just init` adds keys that are new in `.env.example` to an existing `.env` with random values, and never changes existing values.
+
+### Exit check
+
+`just access-check` (12 checks plus a storage check), all passing:
+
+- Trino: engineer reads bronze; analyst reads silver and gold; analyst is refused on bronze (by Polaris: `not authorized for op LOAD_TABLE_WITH_READ_DELEGATION`), cannot list bronze tables, cannot create tables, cannot use `lake_engineer` (Trino rule); a wrong password is refused.
+- DuckDB, with no Trino involved: engineer reads bronze; analyst reads gold, is refused on bronze and cannot create a table.
+- Storage: the credentials Polaris vends to the analyst for `gold.fct_orders` can list that table but cannot write inside it, write elsewhere or list the bucket.
+
+A refusal only counts if the error says access was denied, so an unrelated failure cannot pass as a refusal.
+
+### OpenMetadata
+
+- `governance` profile: OpenMetadata server 2.1.2 (http://localhost:8585), its own Postgres database (user and password from `.env`), Elasticsearch, and a one-shot schema migration. No Airflow: the server runs with the pipeline client disabled, and ingestion runs on demand.
+- `just catalog` runs `dbt docs generate`, then [scripts/openmetadata/catalog.py](../scripts/openmetadata/catalog.py) in the `om-ingest` container (the `metadata` CLI with the Trino and dbt connectors):
+  1. replaces the default `admin` password with `OM_ADMIN_PASSWORD` on first run (login `admin@open-metadata.org`);
+  2. ingests `bronze`, `silver` and `gold` from Trino's `lake_engineer` catalog as the `openmetadata` user;
+  3. ingests dbt's manifest, catalog and run results: descriptions, tests and lineage bronze → silver → gold;
+  4. registers each Olist CSV as a container (storage service `olist_raw_files`) and adds lineage CSV → bronze table through the pipeline `lakehouse_spark.load_bronze`;
+  5. checks that `gold.fct_orders` traces back to the raw files.
+- Result: 30 tables (10 bronze including `smoke`, 11 silver including seeds, 9 gold) and lineage from every gold fact down to its CSV files. Safe to re-run.
+- Memory with `core` + `governance`, measured after a full pipeline: about 7.5 GB (Trino 3.3 GB after dbt, Elasticsearch 1.7 GB, OpenMetadata 1.4 GB, Polaris 0.6 GB). A clean `just nuke`, `just up-gov`, `just pipeline`, `just access-check`, `just catalog` takes about 4 minutes.
+
+### Findings
+
+- Polaris grants take the form `{"grant": {...}}`. The Phase 1 setup sent the unwrapped form used in a Polaris guide; it returned 201, and root worked because `catalog_admin` already holds the privilege. Setup now uses the spec's form.
+- Trino 484 starts with `launcher run`; `run-trino` no longer exists. `fs.native-s3.enabled` is now `fs.s3.enabled`.
+- Trino reports a Polaris refusal as `ICEBERG_CATALOG_ERROR: Failed to load table`; the `ForbiddenException` is in the error's cause chain.
+- OpenMetadata's own Postgres image creates its users with fixed passwords, so the lab uses its pinned Postgres image with an init script instead.
+- OpenMetadata's lineage API returns at most 3 levels per call: exactly CSV → bronze → silver → gold.
+
+### Known lab shortcuts
+
+- The Trino certificate is self-signed and its private key is readable by the lab's containers.
+- OpenMetadata signs its tokens with the default key pair shipped in its image.
+- Neither matters on a laptop; both would be replaced in any shared setup.
 
 ## Open items for later phases
 

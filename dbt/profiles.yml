@@ -1,14 +1,17 @@
-# dbt runs in the tools container (just dbt ...). Trino has no login yet (phase 3 adds it).
+# dbt runs in the tools container (just dbt ...) as the Trino user "engineer", over HTTPS,
+# through the lake_engineer catalog (Polaris principal "engineer").
 olist:
   target: local
   outputs:
     local:
       type: trino
-      method: none
-      user: dbt
+      method: ldap          # dbt-trino's name for username + password (Trino's file authenticator)
+      user: engineer
+      password: "{{ env_var('TRINO_ENGINEER_PASSWORD') }}"
       host: trino
-      port: 8080
-      http_scheme: http
-      database: lake        # Trino catalog backed by Polaris
+      port: 8443
+      http_scheme: https
+      cert: /run/trino-auth/trino.crt
+      database: lake_engineer
       schema: silver
       threads: 4

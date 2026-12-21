@@ -1,46 +1,29 @@
 """Phase 1 smoke test, step 2: Trino and DuckDB read the Spark table through Polaris.
 
-Each engine is configured only with the catalog URL and its catalog credentials;
-Polaris vends the storage endpoint and short-lived S3 credentials per table.
+Both act as the engineer. Each engine is configured with the catalog URL and its
+catalog login only (Trino also with the storage endpoint, see lake_engineer.properties);
+Polaris vends short-lived S3 credentials per table.
 
 Usage: python scripts/smoke/read_check.py <run_id>
 """
-import os
 import sys
 
-import duckdb
-import trino
+from lab import duckdb_lake, trino_cursor
 
 EXPECTED_ROWS = 100
 run_id = sys.argv[1]
-env = os.environ
 query = "SELECT count(*), min(run_id), max(run_id), sum(id) FROM {t}"
 expected = (EXPECTED_ROWS, run_id, run_id, EXPECTED_ROWS * (EXPECTED_ROWS + 1) // 2)
 
 
 def read_trino():
-    conn = trino.dbapi.connect(host="trino", port=8080, user="smoke", catalog="lake")
-    cur = conn.cursor()
-    cur.execute(query.format(t="lake.bronze.smoke"))
+    cur = trino_cursor("engineer")
+    cur.execute(query.format(t="lake_engineer.bronze.smoke"))
     return tuple(cur.fetchone())
 
 
 def read_duckdb():
-    con = duckdb.connect()
-    con.execute("LOAD iceberg; LOAD httpfs;")
-    con.execute(f"""
-        CREATE SECRET lake_catalog (
-            TYPE iceberg,
-            CLIENT_ID '{env["POLARIS_CLIENT_ID"]}', CLIENT_SECRET '{env["POLARIS_CLIENT_SECRET"]}',
-            OAUTH2_SERVER_URI '{env["POLARIS_URI"]}/v1/oauth/tokens',
-            OAUTH2_SCOPE 'PRINCIPAL_ROLE:ALL'
-        )""")
-    con.execute(f"""
-        ATTACH '{env["LAKE_CATALOG"]}' AS lake (
-            TYPE iceberg, SECRET lake_catalog, ENDPOINT '{env["POLARIS_URI"]}',
-            ACCESS_DELEGATION_MODE 'vended_credentials'
-        )""")
-    return tuple(con.execute(query.format(t="lake.bronze.smoke")).fetchone())
+    return tuple(duckdb_lake("engineer").execute(query.format(t="lake.bronze.smoke")).fetchone())
 
 
 failed = False
