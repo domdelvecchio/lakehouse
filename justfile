@@ -36,6 +36,14 @@ logs service:
 smoke:
     $id = [guid]::NewGuid().ToString(); {{core}} exec -T spark /opt/spark/bin/spark-submit --master 'local[*]' scripts/smoke/spark_write.py $id; if ($LASTEXITCODE -ne 0) { exit 1 }; {{core}} exec -T tools python scripts/smoke/read_check.py $id; exit $LASTEXITCODE
 
+# SeaweedFS STS round trip: AssumeRole, use temporary keys, session policy enforced
+sts-check:
+    @$e = Get-Content .env | ConvertFrom-StringData; docker run --rm --network lakehouse_default -v "${PWD}/scripts/smoke:/s:ro" -e LAKE_BUCKET=lakehouse -e AWS_ACCESS_KEY_ID=$($e.S3_ACCESS_KEY) -e AWS_SECRET_ACCESS_KEY=$($e.S3_SECRET_KEY) -e AWS_REGION=us-east-1 --entrypoint /bin/sh amazon/aws-cli:2.44.5 /s/sts_check.sh; exit $LASTEXITCODE
+
+# Credentials Polaris vends for bronze.smoke reach that table only (run after smoke)
+scope-check:
+    @$f = New-TemporaryFile; try { {{core}} exec -T tools python scripts/smoke/vend.py bronze smoke | Set-Content -Encoding ascii $f; docker run --rm --network lakehouse_default --env-file $f -v "${PWD}/scripts/smoke:/s:ro" --entrypoint /bin/sh amazon/aws-cli:2.44.5 /s/vended_scope_check.sh lake/bronze/smoke; $code = $LASTEXITCODE } finally { Remove-Item $f }; exit $code
+
 # Interactive SQL shells
 trino:
     {{core}} exec trino trino --catalog lake

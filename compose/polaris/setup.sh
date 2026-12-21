@@ -30,7 +30,10 @@ expect() { # expect "allowed codes" actual what
   case " $1 " in *" $2 "*) echo "ok   $3 ($2)";; *) echo "FAIL $3 ($2)"; cat /tmp/resp; echo; exit 1;; esac
 }
 
-# 1. Catalog. Credential vending is off (stsUnavailable): see docs/IMPLEMENTATION.md, phase 1.
+# 1. Catalog with credential vending: Polaris calls AssumeRole on SeaweedFS's STS for
+#    the LakeData role, scoped to each table's location, and hands the temporary
+#    credentials and the storage endpoint to engines. Engines need no S3 config.
+#    An existing catalog is not changed; `just nuke` to recreate it.
 code=$(api GET "/api/management/v1/catalogs/$CATALOG")
 if [ "$code" = 404 ]; then
   code=$(api POST /api/management/v1/catalogs "{
@@ -45,7 +48,8 @@ if [ "$code" = 404 ]; then
         \"endpoint\": \"http://storage:8333\",
         \"endpointInternal\": \"http://storage:8333\",
         \"pathStyleAccess\": true,
-        \"stsUnavailable\": true,
+        \"roleArn\": \"arn:aws:iam::000000000000:role/LakeData\",
+        \"stsEndpoint\": \"http://storage:8333\",
         \"region\": \"$S3_REGION\"
       }
     }

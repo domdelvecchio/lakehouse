@@ -19,13 +19,25 @@ Companion to [PLAN.md](PLAN.md). PLAN.md says what the lab is for; this file rec
 
 Services (`core` profile): `storage` (SeaweedFS), `catalog-db` (Postgres), `polaris-bootstrap` (one-shot realm bootstrap), `polaris`, `polaris-setup` (one-shot: catalog, grants, namespaces), `spark`, `trino`, `tools` (DuckDB + Trino client).
 
-Commands: `just up`, `just smoke`, `just down`, `just nuke` (deletes data), `just trino`, `just spark-sql`, `just mem`.
+Commands: `just up`, `just smoke`, `just scope-check`, `just sts-check`, `just down`, `just nuke` (deletes data), `just trino`, `just spark-sql`, `just mem`.
 
 ### Credential vending
 
-With vending, Polaris hands each engine short-lived S3 credentials scoped to the table, so engines need only the catalog URL. That needs an STS API on the object store. The phase 1 baseline runs **without vending** (`stsUnavailable: true` in the catalog): each engine is configured with the catalog URL plus the S3 endpoint and keys. The exit check is relaxed to match: no shared configuration except the catalog URL and the storage endpoint.
+Engines hold no storage keys. When an engine loads a table, Polaris calls `AssumeRole` on SeaweedFS's STS for the `LakeData` role, with a session policy limited to that table's location, and returns the temporary keys, the storage endpoint, path style and region with the table.
 
-Whether SeaweedFS's STS works with Polaris is tested separately; if it does, the catalog switches to vending and the engines drop their S3 keys. First probe (2026-12-21): SeaweedFS 4.59 implements `AssumeRole` and refuses it only because no IAM role is configured, so vending looks feasible with an IAM/STS config for SeaweedFS.
+How it is wired:
+
+- SeaweedFS ([compose/storage/entrypoint.sh](../compose/storage/entrypoint.sh)) runs with an IAM file: STS settings, a `LakeData` role with full access to the lake bucket, and a trust policy that lets only the `lab-admin` identity assume it. `lab-admin` is the static identity Polaris uses to write table metadata and to call STS; only Polaris has its keys.
+- The Polaris catalog ([compose/polaris/setup.sh](../compose/polaris/setup.sh)) sets `roleArn` and `stsEndpoint`. An existing catalog is not changed by setup; `just nuke` recreates it.
+- Spark sends `X-Iceberg-Access-Delegation: vended-credentials`; DuckDB attaches with `ACCESS_DELEGATION_MODE 'vended_credentials'`. Both take everything else from Polaris.
+- **Trino 484 uses the vended keys but not the vended endpoint, path style or region**, so its catalog file sets those three (no keys). Without them it sends requests to AWS S3.
+
+Checks:
+
+- `just sts-check`: SeaweedFS STS round trip, including that a session policy scoped to one prefix denies writes elsewhere.
+- `just scope-check`: the keys Polaris vends for `bronze.smoke` can list that table, but cannot write to `lake/silver` or list the bucket root.
+
+Phase 3 builds on this: each Polaris principal gets credentials only for the tables its role can load.
 
 ### Findings
 
@@ -35,7 +47,7 @@ Whether SeaweedFS's STS works with Polaris is tested separately; if it does, the
 
 ### Exit check
 
-`just smoke`: Spark writes `bronze.smoke` (100 rows, a fresh run id), then Trino and DuckDB both read it through Polaris and must return the same count, run id and checksum.
+`just smoke`: Spark writes `bronze.smoke` (100 rows, a fresh run id), then Trino and DuckDB both read it through Polaris and must return the same count, run id and checksum. Spark and DuckDB are configured with the catalog URL and catalog login only; Trino additionally with the storage endpoint. Passed on a clean rebuild on 2026-12-21.
 
 ## Phase 2: ingestion and medallion layers
 

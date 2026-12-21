@@ -1,7 +1,7 @@
 """Phase 1 smoke test, step 2: Trino and DuckDB read the Spark table through Polaris.
 
-Each engine is configured only with the catalog URL, its catalog credentials and,
-because credential vending is off, the S3 endpoint and keys.
+Each engine is configured only with the catalog URL and its catalog credentials;
+Polaris vends the storage endpoint and short-lived S3 credentials per table.
 
 Usage: python scripts/smoke/read_check.py <run_id>
 """
@@ -28,12 +28,6 @@ def read_trino():
 def read_duckdb():
     con = duckdb.connect()
     con.execute("LOAD iceberg; LOAD httpfs;")
-    endpoint = env["S3_ENDPOINT"].removeprefix("http://")
-    con.execute(f"""
-        CREATE SECRET lake_s3 (
-            TYPE s3, KEY_ID '{env["S3_ACCESS_KEY"]}', SECRET '{env["S3_SECRET_KEY"]}',
-            ENDPOINT '{endpoint}', URL_STYLE 'path', USE_SSL false, REGION '{env["S3_REGION"]}'
-        )""")
     con.execute(f"""
         CREATE SECRET lake_catalog (
             TYPE iceberg,
@@ -44,7 +38,7 @@ def read_duckdb():
     con.execute(f"""
         ATTACH '{env["LAKE_CATALOG"]}' AS lake (
             TYPE iceberg, SECRET lake_catalog, ENDPOINT '{env["POLARIS_URI"]}',
-            ACCESS_DELEGATION_MODE 'none'
+            ACCESS_DELEGATION_MODE 'vended_credentials'
         )""")
     return tuple(con.execute(query.format(t="lake.bronze.smoke")).fetchone())
 
