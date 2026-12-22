@@ -1,6 +1,6 @@
 #!/bin/sh
-# Creates the lake catalog, the medallion namespaces, roles and the engineer and
-# analyst principals in Polaris.
+# Creates the lake catalog, its namespaces, roles and the engineer, analyst and bi
+# principals in Polaris.
 # Safe to run again: existing objects are kept; catalog properties are re-applied.
 set -eu
 
@@ -77,38 +77,49 @@ grant() { # grant CATALOG_ROLE GRANT_JSON what
 # 2. Let the catalog_admin role (held by root's service_admin role) manage tables.
 grant catalog_admin '{"type": "catalog", "privilege": "CATALOG_MANAGE_CONTENT"}' "catalog_admin: manage content"
 
-# 3. Namespaces
-for ns in bronze silver gold; do
+# 3. Namespaces: the medallion layers, plus semantic (helper models for the metrics
+#    layer) and metrics (tables generated from MetricFlow for BI tools).
+for ns in bronze silver gold semantic metrics; do
   code=$(api POST "/api/catalog/v1/$CATALOG/namespaces" "{\"namespace\": [\"$ns\"]}")
   expect "200 409" "$code" "namespace $ns"
 done
 
 # 4. Roles. Access to data is decided here, for every engine:
 #      engineer -> engineer_role -> lake_engineer: manage everything in the catalog
-#      analyst  -> analyst_role  -> lake_analyst:  read silver and gold; bronze is not granted
+#      analyst  -> analyst_role  -> lake_analyst:  read silver, gold, semantic, metrics; not bronze
+#      bi       -> bi_role       -> lake_bi:       read metrics only (Superset)
 #    Polaris vends storage credentials only for tables a principal may read, so an engine
 #    acting for the analyst cannot reach bronze files either.
-for r in engineer_role analyst_role; do
+for r in engineer_role analyst_role bi_role; do
   code=$(api POST /api/management/v1/principal-roles "{\"principalRole\": {\"name\": \"$r\"}}")
   expect "201 409" "$code" "principal role $r"
 done
-for r in lake_engineer lake_analyst; do
+for r in lake_engineer lake_analyst lake_bi; do
   code=$(api POST "/api/management/v1/catalogs/$CATALOG/catalog-roles" "{\"catalogRole\": {\"name\": \"$r\"}}")
   expect "201 409" "$code" "catalog role $r"
 done
 
 grant lake_engineer '{"type": "catalog", "privilege": "CATALOG_MANAGE_CONTENT"}' "lake_engineer: manage content"
 
-# The analyst may list namespaces (so SHOW SCHEMAS works; bronze's name is visible, its tables are not).
-grant lake_analyst '{"type": "catalog", "privilege": "NAMESPACE_LIST"}' "lake_analyst: list namespaces"
-for ns in silver gold; do
-  for p in NAMESPACE_READ_PROPERTIES TABLE_LIST TABLE_READ_PROPERTIES TABLE_READ_DATA; do
-    grant lake_analyst "{\"type\": \"namespace\", \"namespace\": [\"$ns\"], \"privilege\": \"$p\"}" \
-      "lake_analyst: $p on $ns"
+read_ns() { # read_ns CATALOG_ROLE NAMESPACE...: read-only access to the tables and views of each namespace
+  # VIEW_LIST matters even without views: Trino lists views along with tables
+  # (information_schema.tables, which BI tools use), and fails if it may not.
+  r=$1; shift
+  for ns in "$@"; do
+    for p in NAMESPACE_READ_PROPERTIES TABLE_LIST TABLE_READ_PROPERTIES TABLE_READ_DATA VIEW_LIST VIEW_READ_PROPERTIES; do
+      grant "$r" "{\"type\": \"namespace\", \"namespace\": [\"$ns\"], \"privilege\": \"$p\"}" "$r: $p on $ns"
+    done
   done
-done
+}
 
-for pair in engineer_role:lake_engineer analyst_role:lake_analyst; do
+# Readers may list namespaces (so SHOW SCHEMAS works; names are visible, ungranted tables are not).
+for r in lake_analyst lake_bi; do
+  grant "$r" '{"type": "catalog", "privilege": "NAMESPACE_LIST"}' "$r: list namespaces"
+done
+read_ns lake_analyst silver gold semantic metrics
+read_ns lake_bi metrics
+
+for pair in engineer_role:lake_engineer analyst_role:lake_analyst bi_role:lake_bi; do
   pr=${pair%%:*} cr=${pair##*:}
   code=$(api PUT "/api/management/v1/principal-roles/$pr/catalog-roles/$CATALOG" "{\"catalogRole\": {\"name\": \"$cr\"}}")
   expect "200 201" "$code" "$pr holds $cr"
@@ -125,7 +136,7 @@ save_creds() { # save_creds NAME (from /tmp/resp)
   printf 'POLARIS_CLIENT_ID=%s\nPOLARIS_CLIENT_SECRET=%s\n' "$id" "$secret" > "/creds/$1.env"
 }
 
-for pair in engineer:engineer_role analyst:analyst_role; do
+for pair in engineer:engineer_role analyst:analyst_role bi:bi_role; do
   p=${pair%%:*} pr=${pair##*:}
   code=$(api GET "/api/management/v1/principals/$p")
   if [ "$code" = 404 ]; then

@@ -1,0 +1,105 @@
+# Metrics on the semantic models. Only simple, ratio and derived metrics, so the Ossie
+# export carries every one (it drops conversion and cumulative metrics).
+# "Revenue" means GMV. The variants are named for what they are and never called revenue.
+
+metrics:
+  - name: gmv
+    label: GMV (revenue)
+    description: >
+      Revenue. Gross merchandise value: sum of item prices of delivered orders, attributed to the
+      purchase date. Excludes freight and is not based on payments.
+    type: simple
+    type_params: { measure: gmv }
+
+  - name: gmv_plus_freight
+    label: GMV plus freight
+    description: Item prices plus freight of delivered orders. A revenue variant, not revenue.
+    type: simple
+    type_params: { measure: gmv_plus_freight }
+
+  - name: payments_delivered
+    label: Payments of delivered orders
+    description: Payment values of delivered orders. A revenue variant, not revenue.
+    type: simple
+    type_params: { measure: payments_delivered }
+
+  - name: orders_placed
+    label: Orders placed
+    description: Orders of any status, including canceled and undelivered ones.
+    type: simple
+    type_params: { measure: orders_placed }
+
+  - name: delivered_orders
+    label: Sales (delivered orders)
+    description: Number of sales. A sale is an order with status delivered.
+    type: simple
+    type_params: { measure: delivered_orders }
+
+  - name: items_sold
+    label: Items sold
+    description: Item lines of delivered orders.
+    type: simple
+    type_params: { measure: items_sold }
+
+  - name: average_order_value
+    label: Average order value
+    description: GMV per delivered order.
+    type: ratio
+    type_params: { numerator: gmv, denominator: delivered_orders }
+
+  - name: late_deliveries
+    label: Late deliveries
+    description: >
+      Delivered orders that reached the customer on a date after the estimated delivery date.
+    type: simple
+    type_params: { measure: late_deliveries }
+
+  - name: late_delivery_rate
+    label: Late delivery rate
+    description: Late deliveries as a share of delivered orders.
+    type: ratio
+    type_params: { numerator: late_deliveries, denominator: delivered_orders }
+
+  - name: customers
+    label: Customers
+    description: >
+      Distinct people (customer_unique_id) who placed an order of any status. customer_id is issued
+      per order and does not identify a person.
+    type: simple
+    type_params: { measure: ordering_customers }
+
+  - name: customers_with_sale
+    label: Customers with a sale
+    description: People with at least one delivered order, by the date of their first one.
+    type: simple
+    type_params: { measure: customers_with_sale }
+
+  - name: repeat_customers
+    label: Repeat customers
+    description: People with more than one delivered order, by the date of their first one.
+    type: simple
+    type_params: { measure: repeat_customers }
+
+  - name: repeat_customer_rate
+    label: Repeat customer rate
+    description: Repeat customers as a share of people with at least one delivered order.
+    type: ratio
+    type_params: { numerator: repeat_customers, denominator: customers_with_sale }
+
+  - name: reviews
+    label: Reviews
+    description: Reviews of orders of any status.
+    type: simple
+    type_params: { measure: reviews }
+
+  - name: average_review_score
+    label: Average review score
+    description: Mean review score (1 to 5) over all reviews, attributed to the order's purchase date.
+    type: ratio
+    type_params: { numerator: review_score_sum, denominator: reviews }
+
+  - name: review_score_sum
+    label: Sum of review scores
+    description: Helper for average_review_score.
+    type: simple
+    type_params: { measure: review_score_total }

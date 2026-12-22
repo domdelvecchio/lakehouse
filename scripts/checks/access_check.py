@@ -1,6 +1,6 @@
-"""Phase 3 exit check: who can read and write what, from two engines.
+"""Phase 3 exit check (extended in phase 4): who can read and write what, from two engines.
 
-The analyst's limits come from Polaris (grants on silver and gold only), so they hold
+The analyst's and bi's limits come from Polaris (namespace grants), so they hold
 in Trino and in DuckDB alike. Trino adds one rule of its own: which Trino user may use
 which Trino catalog (rules.json). A refusal counts only if the error says access was
 denied, so that an unrelated failure cannot pass as a refusal.
@@ -68,6 +68,12 @@ check("analyst uses lake_engineer catalog - Trino rule refuses",
       trino("analyst", "SELECT count(*) FROM lake_engineer.bronze.orders"), "deny")
 check("analyst with wrong password - login refused",
       trino("analyst", "SELECT 1", password="wrong-password"), "deny")
+check("analyst reads metrics (lake_analyst)", trino("analyst", "SELECT count(*) FROM metrics.sales_monthly"), "allow")
+check("superset reads metrics (lake_bi)", trino("superset", "SELECT count(*) FROM metrics.sales_monthly"), "allow")
+check("superset reads gold (lake_bi) - Polaris refuses",
+      trino("superset", "SELECT count(*) FROM gold.fct_orders"), "deny")
+check("superset uses lake_analyst catalog - Trino rule refuses",
+      trino("superset", "SELECT count(*) FROM lake_analyst.gold.fct_orders"), "deny")
 
 print("DuckDB (same Polaris catalog, no Trino involved)")
 check("engineer reads bronze", duck("engineer", "SELECT count(*) FROM lake.bronze.orders"), "allow")
@@ -75,6 +81,8 @@ check("analyst reads gold", duck("analyst", "SELECT count(*) FROM lake.gold.fct_
 check("analyst reads bronze - Polaris refuses", duck("analyst", "SELECT count(*) FROM lake.bronze.orders"), "deny")
 check("analyst creates a table in gold - Polaris refuses",
       duck("analyst", "CREATE TABLE lake.gold.analyst_probe AS SELECT 1 AS x"), "deny")
+check("bi reads metrics", duck("bi", "SELECT count(*) FROM lake.metrics.sales_monthly"), "allow")
+check("bi reads gold - Polaris refuses", duck("bi", "SELECT count(*) FROM lake.gold.fct_orders"), "deny")
 
 passed = sum(results)
 print(f"\n{passed}/{len(results)} access checks passed.")

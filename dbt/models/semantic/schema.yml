@@ -1,0 +1,25 @@
+version: 2
+
+models:
+  - name: metricflow_time_spine
+    description: One row per day; MetricFlow's calendar.
+    time_spine:
+      standard_granularity_column: date_day
+    columns:
+      - name: date_day
+        granularity: day
+        data_tests: [unique, not_null]
+
+  - name: customer_delivered_orders
+    description: >
+      One row per person (customer_unique_id) with at least one sale (delivered order), with the
+      number of delivered orders. A repeat customer is a person with more than one.
+    columns:
+      - name: customer_unique_id
+        data_tests:
+          - unique
+          - not_null
+          - relationships: { arguments: { to: "ref('dim_customer')", field: customer_unique_id } }
+      - name: delivered_orders
+        data_tests:
+          - expression_is_true: { arguments: { expression: "delivered_orders >= 1" } }

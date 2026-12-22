@@ -2,7 +2,7 @@
 
 1. Logs in as admin. On first run, replaces the default password (admin) with
    OM_ADMIN_PASSWORD from .env.
-2. Trino metadata: schemas bronze, silver, gold of the lake_engineer catalog, as the
+2. Trino metadata: schemas bronze, silver, gold, semantic, metrics of the lake_engineer catalog, as the
    read-only Trino user "openmetadata". Service name: lakehouse_trino.
 3. dbt: descriptions, tests and lineage bronze -> silver -> gold from dbt's artifacts
    (just catalog runs `dbt docs generate` first).
@@ -96,7 +96,7 @@ bot = api.get("/v1/bots/name/ingestion-bot")
 jwt = api.get(f"/v1/users/auth-mechanism/{bot['botUser']['id']}")["config"]["JWTToken"]
 
 # 2. Trino metadata
-run_workflow("Trino metadata (lake_engineer: bronze, silver, gold)", {
+run_workflow("Trino metadata (lake_engineer: bronze, silver, gold, semantic, metrics)", {
     "source": {
         "type": "trino",
         "serviceName": SERVICE,
@@ -110,7 +110,7 @@ run_workflow("Trino metadata (lake_engineer: bronze, silver, gold)", {
         }},
         "sourceConfig": {"config": {
             "type": "DatabaseMetadata",
-            "schemaFilterPattern": {"includes": ["^bronze$", "^silver$", "^gold$"]},
+            "schemaFilterPattern": {"includes": ["^bronze$", "^silver$", "^gold$", "^semantic$", "^metrics$"]},
             "includeViews": False,
         }},
     },
@@ -175,7 +175,7 @@ by_schema = {}
 for t in tables:
     by_schema.setdefault(t["databaseSchema"]["name"], []).append(t["name"])
 print("\n== Catalogued tables")
-for schema in ("bronze", "silver", "gold"):
+for schema in ("bronze", "silver", "gold", "semantic", "metrics"):
     print(f"  {schema:<7} {len(by_schema.get(schema, [])):>2} tables")
 
 fqn = f"{SERVICE}.{DATABASE}.gold.fct_orders"

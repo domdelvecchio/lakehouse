@@ -1,0 +1,517 @@
+version: 0.3.0.dev0
+name: olist
+datasets:
+- name: customers
+  source: '"lake_engineer"."gold"."dim_customer"'
+  primary_key:
+  - customer
+  description: One row per person (customer_unique_id), located by their most recent
+    order.
+  fields:
+  - name: customer
+    expression:
+      sql: customer_unique_id
+  - name: state_code
+    expression:
+      sql: state_code
+    dimension:
+      is_time: false
+  - name: city
+    expression:
+      sql: city
+    dimension:
+      is_time: false
+  - name: region_name
+    expression:
+      sql: region_name
+    dimension:
+      is_time: false
+- name: customer_sales
+  source: '"lake_engineer"."semantic"."customer_delivered_orders"'
+  unique_keys:
+  - - customer
+  description: One row per person with at least one sale, and how many sales they
+    made.
+  fields:
+  - name: customer
+    expression:
+      sql: customer_unique_id
+  - name: first_sale_date
+    expression:
+      sql: first_sale_date
+    dimension:
+      is_time: true
+    description: Purchase date of the person's first delivered order.
+  - name: is_repeat_customer
+    expression:
+      sql: delivered_orders > 1
+    dimension:
+      is_time: false
+    description: True for a person with more than one delivered order.
+  - name: customers_with_sale
+    expression:
+      sql: CASE WHEN customer_unique_id IS NOT NULL THEN 1 ELSE 0 END
+    description: People with at least one delivered order.
+  - name: repeat_customers
+    expression:
+      sql: case when delivered_orders > 1 then 1 else 0 end
+    description: People with more than one delivered order.
+  - name: delivered_orders
+    expression:
+      sql: delivered_orders
+  nonportable_extensions:
+  - vendor_name: DBT
+    data:
+      defaults:
+        agg_time_dimension: first_sale_date
+      primary_entity: customer_sale
+- name: products
+  source: '"lake_engineer"."gold"."dim_product"'
+  primary_key:
+  - product
+  description: One row per product.
+  fields:
+  - name: product
+    expression:
+      sql: product_id
+  - name: category_name_en
+    expression:
+      sql: category_name_en
+    dimension:
+      is_time: false
+  - name: category_name_pt
+    expression:
+      sql: category_name_pt
+    dimension:
+      is_time: false
+- name: sellers
+  source: '"lake_engineer"."gold"."dim_seller"'
+  primary_key:
+  - seller
+  description: One row per seller.
+  fields:
+  - name: seller
+    expression:
+      sql: seller_id
+  - name: state_code
+    expression:
+      sql: state_code
+    dimension:
+      is_time: false
+  - name: city
+    expression:
+      sql: city
+    dimension:
+      is_time: false
+  - name: region_name
+    expression:
+      sql: region_name
+    dimension:
+      is_time: false
+- name: orders
+  source: '"lake_engineer"."gold"."fct_orders"'
+  primary_key:
+  - order_id
+  description: One row per order, every status.
+  fields:
+  - name: order_id
+    expression:
+      sql: order_id
+  - name: customer
+    expression:
+      sql: customer_unique_id
+  - name: purchase_date
+    expression:
+      sql: purchase_date
+    dimension:
+      is_time: true
+  - name: delivery_date
+    expression:
+      nonportable_dialects:
+      - dialect: ANSI_SQL
+        expression: cast(delivered_to_customer_at as date)
+    dimension:
+      is_time: true
+    description: Date the order reached the customer (null if not delivered).
+  - name: order_status
+    expression:
+      sql: order_status
+    dimension:
+      is_time: false
+  - name: is_sale
+    expression:
+      sql: order_status = 'delivered'
+    dimension:
+      is_time: false
+    description: True for delivered orders, the only orders that count as sales.
+  - name: is_late
+    expression:
+      nonportable_dialects:
+      - dialect: ANSI_SQL
+        expression: order_status = 'delivered' and delivered_to_customer_at is not
+          null and cast(delivered_to_customer_at as date) > cast(estimated_delivery_at
+          as date)
+    dimension:
+      is_time: false
+    description: Delivered, and delivered to the customer on a date after the estimated
+      delivery date.
+  - name: orders_placed
+    expression:
+      sql: CASE WHEN order_id IS NOT NULL THEN 1 ELSE 0 END
+    description: Orders of any status.
+  - name: delivered_orders
+    expression:
+      sql: case when order_status = 'delivered' then 1 else 0 end
+    description: Sales, i.e. orders with status delivered.
+  - name: late_deliveries
+    expression:
+      nonportable_dialects:
+      - dialect: ANSI_SQL
+        expression: case when order_status = 'delivered' and delivered_to_customer_at
+          is not null and cast(delivered_to_customer_at as date) > cast(estimated_delivery_at
+          as date) then 1 else 0 end
+    description: 'Delivered orders whose delivery date is after the estimated delivery
+      date (dates compared, not times). The 8 delivered orders without a delivery
+      date are not late.
+
+      '
+  - name: ordering_customers
+    expression:
+      sql: customer_unique_id
+    description: Distinct people (customer_unique_id) who placed an order of any status.
+  nonportable_extensions:
+  - vendor_name: DBT
+    data:
+      defaults:
+        agg_time_dimension: purchase_date
+- name: payments
+  source: '"lake_engineer"."gold"."fct_payments"'
+  primary_key:
+  - payment
+  description: One row per payment of an order.
+  fields:
+  - name: payment
+    expression:
+      nonportable_dialects:
+      - dialect: ANSI_SQL
+        expression: concat(order_id, '-', cast(payment_sequential as varchar))
+  - name: order_id
+    expression:
+      sql: order_id
+  - name: purchase_date
+    expression:
+      sql: purchase_date
+    dimension:
+      is_time: true
+  - name: payment_type
+    expression:
+      sql: payment_type
+    dimension:
+      is_time: false
+  - name: payments_delivered
+    expression:
+      sql: case when order_status = 'delivered' then payment_value else 0 end
+    description: Payment values of delivered orders.
+  - name: order_status
+    expression:
+      sql: order_status
+  - name: payment_value
+    expression:
+      sql: payment_value
+  nonportable_extensions:
+  - vendor_name: DBT
+    data:
+      defaults:
+        agg_time_dimension: purchase_date
+- name: order_items
+  source: '"lake_engineer"."gold"."fct_order_items"'
+  primary_key:
+  - order_item
+  description: One row per order item line. GMV is defined here so it can be split
+    by product and seller.
+  fields:
+  - name: order_item
+    expression:
+      nonportable_dialects:
+      - dialect: ANSI_SQL
+        expression: concat(order_id, '-', cast(order_item_id as varchar))
+  - name: order_id
+    expression:
+      sql: order_id
+  - name: product
+    expression:
+      sql: product_id
+  - name: seller
+    expression:
+      sql: seller_id
+  - name: customer
+    expression:
+      sql: customer_unique_id
+  - name: purchase_date
+    expression:
+      sql: purchase_date
+    dimension:
+      is_time: true
+  - name: gmv
+    expression:
+      sql: case when order_status = 'delivered' then item_price else 0 end
+    description: Item prices of delivered orders. Excludes freight; not based on payments.
+  - name: gmv_plus_freight
+    expression:
+      sql: case when order_status = 'delivered' then item_price + freight_value else
+        0 end
+    description: Item prices plus freight of delivered orders.
+  - name: items_sold
+    expression:
+      sql: case when order_status = 'delivered' then 1 else 0 end
+    description: Item lines of delivered orders.
+  - name: order_status
+    expression:
+      sql: order_status
+  - name: item_price
+    expression:
+      sql: item_price
+  - name: freight_value
+    expression:
+      sql: freight_value
+  nonportable_extensions:
+  - vendor_name: DBT
+    data:
+      defaults:
+        agg_time_dimension: purchase_date
+- name: reviews
+  source: '"lake_engineer"."gold"."fct_order_reviews"'
+  primary_key:
+  - review
+  description: One row per (review_id, order_id); review_id alone repeats.
+  fields:
+  - name: review
+    expression:
+      nonportable_dialects:
+      - dialect: ANSI_SQL
+        expression: concat(review_id, '-', order_id)
+  - name: order_id
+    expression:
+      sql: order_id
+  - name: purchase_date
+    expression:
+      sql: purchase_date
+    dimension:
+      is_time: true
+  - name: review_score
+    expression:
+      sql: review_score
+    dimension:
+      is_time: false
+  - name: reviews
+    expression:
+      sql: CASE WHEN review_id IS NOT NULL THEN 1 ELSE 0 END
+    description: Reviews of orders of any status.
+  - name: review_score_total
+    expression:
+      sql: review_score
+  - name: review_id
+    expression:
+      sql: review_id
+  nonportable_extensions:
+  - vendor_name: DBT
+    data:
+      defaults:
+        agg_time_dimension: purchase_date
+relationships:
+- name: customer_sales__customers__customer
+  from: customer_sales
+  to: customers
+  from_columns:
+  - customer
+  to_columns:
+  - customer
+  cardinality: OneToOne
+- name: orders__customers__customer
+  from: orders
+  to: customers
+  from_columns:
+  - customer
+  to_columns:
+  - customer
+- name: order_items__customers__customer
+  from: order_items
+  to: customers
+  from_columns:
+  - customer
+  to_columns:
+  - customer
+- name: orders__customer_sales__customer
+  from: orders
+  to: customer_sales
+  from_columns:
+  - customer
+  to_columns:
+  - customer
+- name: order_items__customer_sales__customer
+  from: order_items
+  to: customer_sales
+  from_columns:
+  - customer
+  to_columns:
+  - customer
+- name: order_items__products__product
+  from: order_items
+  to: products
+  from_columns:
+  - product
+  to_columns:
+  - product
+- name: order_items__sellers__seller
+  from: order_items
+  to: sellers
+  from_columns:
+  - seller
+  to_columns:
+  - seller
+- name: payments__orders__order_id
+  from: payments
+  to: orders
+  from_columns:
+  - order_id
+  to_columns:
+  - order_id
+- name: order_items__orders__order_id
+  from: order_items
+  to: orders
+  from_columns:
+  - order_id
+  to_columns:
+  - order_id
+- name: reviews__orders__order_id
+  from: reviews
+  to: orders
+  from_columns:
+  - order_id
+  to_columns:
+  - order_id
+metrics:
+- name: customers_with_sale
+  expression:
+    sql: SUM(CASE WHEN customer_sales.customer IS NOT NULL THEN 1 ELSE 0 END)
+  display_name: Customers with a sale
+  description: People with at least one delivered order, by the date of their first
+    one.
+- name: repeat_customers
+  expression:
+    sql: SUM(case when customer_sales.delivered_orders > 1 then 1 else 0 end)
+  display_name: Repeat customers
+  description: People with more than one delivered order, by the date of their first
+    one.
+- name: repeat_customer_rate
+  expression:
+    sql: (SUM(case when customer_sales.delivered_orders > 1 then 1 else 0 end)) /
+      NULLIF(SUM(CASE WHEN customer_sales.customer IS NOT NULL THEN 1 ELSE 0 END),
+      0)
+  display_name: Repeat customer rate
+  description: Repeat customers as a share of people with at least one delivered order.
+- name: customers
+  expression:
+    sql: COUNT(DISTINCT orders.ordering_customers)
+  display_name: Customers
+  description: 'Distinct people (customer_unique_id) who placed an order of any status.
+    customer_id is issued per order and does not identify a person.
+
+    '
+- name: average_order_value
+  expression:
+    sql: (SUM(case when order_items.order_status = 'delivered' then order_items.item_price
+      else 0 end)) / NULLIF(SUM(case when orders.order_status = 'delivered' then 1
+      else 0 end), 0)
+  display_name: Average order value
+  description: GMV per delivered order.
+- name: late_delivery_rate
+  expression:
+    nonportable_dialects:
+    - dialect: ANSI_SQL
+      expression: (SUM(case when order_status = 'delivered' and delivered_to_customer_at
+        is not null and cast(delivered_to_customer_at as date) > cast(estimated_delivery_at
+        as date) then 1 else 0 end)) / NULLIF(SUM(case when orders.order_status =
+        'delivered' then 1 else 0 end), 0)
+  display_name: Late delivery rate
+  description: Late deliveries as a share of delivered orders.
+- name: delivered_orders
+  expression:
+    sql: SUM(case when orders.order_status = 'delivered' then 1 else 0 end)
+  display_name: Sales (delivered orders)
+  description: Number of sales. A sale is an order with status delivered.
+- name: late_deliveries
+  expression:
+    nonportable_dialects:
+    - dialect: ANSI_SQL
+      expression: SUM(case when order_status = 'delivered' and delivered_to_customer_at
+        is not null and cast(delivered_to_customer_at as date) > cast(estimated_delivery_at
+        as date) then 1 else 0 end)
+  display_name: Late deliveries
+  description: 'Delivered orders that reached the customer on a date after the estimated
+    delivery date.
+
+    '
+- name: orders_placed
+  expression:
+    sql: SUM(CASE WHEN orders.order_id IS NOT NULL THEN 1 ELSE 0 END)
+  display_name: Orders placed
+  description: Orders of any status, including canceled and undelivered ones.
+- name: payments_delivered
+  expression:
+    sql: SUM(case when payments.order_status = 'delivered' then payments.payment_value
+      else 0 end)
+  display_name: Payments of delivered orders
+  description: Payment values of delivered orders. A revenue variant, not revenue.
+- name: gmv
+  expression:
+    sql: SUM(case when order_items.order_status = 'delivered' then order_items.item_price
+      else 0 end)
+  display_name: GMV (revenue)
+  description: 'Revenue. Gross merchandise value: sum of item prices of delivered
+    orders, attributed to the purchase date. Excludes freight and is not based on
+    payments.
+
+    '
+- name: gmv_plus_freight
+  expression:
+    sql: SUM(case when order_items.order_status = 'delivered' then order_items.item_price
+      + order_items.freight_value else 0 end)
+  display_name: GMV plus freight
+  description: Item prices plus freight of delivered orders. A revenue variant, not
+    revenue.
+- name: items_sold
+  expression:
+    sql: SUM(case when order_items.order_status = 'delivered' then 1 else 0 end)
+  display_name: Items sold
+  description: Item lines of delivered orders.
+- name: average_review_score
+  expression:
+    sql: (SUM(reviews.review_score_total)) / NULLIF(SUM(CASE WHEN reviews.review_id
+      IS NOT NULL THEN 1 ELSE 0 END), 0)
+  display_name: Average review score
+  description: Mean review score (1 to 5) over all reviews, attributed to the order's
+    purchase date.
+- name: review_score_sum
+  expression:
+    sql: SUM(reviews.review_score_total)
+  display_name: Sum of review scores
+  description: Helper for average_review_score.
+- name: reviews
+  expression:
+    sql: SUM(CASE WHEN reviews.review_id IS NOT NULL THEN 1 ELSE 0 END)
+  display_name: Reviews
+  description: Reviews of orders of any status.
+nonportable_extensions:
+- vendor_name: DBT
+  data:
+    time_spines:
+    - node_relation:
+        alias: metricflow_time_spine
+        schema_name: semantic
+        database: lake_engineer
+        relation_name: '"lake_engineer"."semantic"."metricflow_time_spine"'
+      primary_column:
+        name: date_day
+        time_granularity: day
+      custom_granularities: []

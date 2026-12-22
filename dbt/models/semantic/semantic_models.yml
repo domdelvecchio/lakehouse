@@ -1,0 +1,169 @@
+# MetricFlow semantic models over the gold layer. The business definitions agreed in
+# docs/IMPLEMENTATION.md (sale, GMV, late delivery, customer, repeat customer) are written
+# here and in metrics.yml, and nowhere in gold.
+#
+# Entities (join keys): order_id (`order` is reserved in SQL), order_item, payment, review, customer (customer_unique_id,
+# a person; never customer_id), product, seller.
+# A sale is an order with order_status = 'delivered'. Amounts are attributed to the purchase date.
+
+semantic_models:
+  - name: orders
+    description: One row per order, every status.
+    model: ref('fct_orders')
+    defaults: { agg_time_dimension: purchase_date }
+    entities:
+      - { name: order_id, type: primary }
+      - { name: customer, type: foreign, expr: customer_unique_id }
+    dimensions:
+      - { name: purchase_date, type: time, type_params: { time_granularity: day } }
+      - name: delivery_date
+        description: Date the order reached the customer (null if not delivered).
+        type: time
+        expr: cast(delivered_to_customer_at as date)
+        type_params: { time_granularity: day }
+      - { name: order_status, type: categorical }
+      - name: is_sale
+        description: True for delivered orders, the only orders that count as sales.
+        type: categorical
+        expr: order_status = 'delivered'
+      - name: is_late
+        description: Delivered, and delivered to the customer on a date after the estimated delivery date.
+        type: categorical
+        expr: >-
+          order_status = 'delivered' and delivered_to_customer_at is not null
+          and cast(delivered_to_customer_at as date) > cast(estimated_delivery_at as date)
+    measures:
+      - name: orders_placed
+        description: Orders of any status.
+        agg: count
+        expr: order_id
+      - name: delivered_orders
+        description: Sales, i.e. orders with status delivered.
+        agg: sum
+        expr: case when order_status = 'delivered' then 1 else 0 end
+      - name: late_deliveries
+        description: >
+          Delivered orders whose delivery date is after the estimated delivery date (dates compared,
+          not times). The 8 delivered orders without a delivery date are not late.
+        agg: sum
+        expr: >-
+          case when order_status = 'delivered' and delivered_to_customer_at is not null
+          and cast(delivered_to_customer_at as date) > cast(estimated_delivery_at as date) then 1 else 0 end
+      - name: ordering_customers
+        description: Distinct people (customer_unique_id) who placed an order of any status.
+        agg: count_distinct
+        expr: customer_unique_id
+
+  - name: order_items
+    description: One row per order item line. GMV is defined here so it can be split by product and seller.
+    model: ref('fct_order_items')
+    defaults: { agg_time_dimension: purchase_date }
+    entities:
+      - name: order_item
+        type: primary
+        expr: concat(order_id, '-', cast(order_item_id as varchar))
+      - { name: order_id, type: foreign }
+      - { name: product, type: foreign, expr: product_id }
+      - { name: seller, type: foreign, expr: seller_id }
+      - { name: customer, type: foreign, expr: customer_unique_id }
+    dimensions:
+      - { name: purchase_date, type: time, type_params: { time_granularity: day } }
+    measures:
+      - name: gmv
+        description: Item prices of delivered orders. Excludes freight; not based on payments.
+        agg: sum
+        expr: case when order_status = 'delivered' then item_price else 0 end
+      - name: gmv_plus_freight
+        description: Item prices plus freight of delivered orders.
+        agg: sum
+        expr: case when order_status = 'delivered' then item_price + freight_value else 0 end
+      - name: items_sold
+        description: Item lines of delivered orders.
+        agg: sum
+        expr: case when order_status = 'delivered' then 1 else 0 end
+
+  - name: payments
+    description: One row per payment of an order.
+    model: ref('fct_payments')
+    defaults: { agg_time_dimension: purchase_date }
+    entities:
+      - name: payment
+        type: primary
+        expr: concat(order_id, '-', cast(payment_sequential as varchar))
+      - { name: order_id, type: foreign }
+    dimensions:
+      - { name: purchase_date, type: time, type_params: { time_granularity: day } }
+      - { name: payment_type, type: categorical }
+    measures:
+      - name: payments_delivered
+        description: Payment values of delivered orders.
+        agg: sum
+        expr: case when order_status = 'delivered' then payment_value else 0 end
+
+  - name: reviews
+    description: One row per (review_id, order_id); review_id alone repeats.
+    model: ref('fct_order_reviews')
+    defaults: { agg_time_dimension: purchase_date }
+    entities:
+      - name: review
+        type: primary
+        expr: concat(review_id, '-', order_id)
+      - { name: order_id, type: foreign }
+    dimensions:
+      - { name: purchase_date, type: time, type_params: { time_granularity: day } }
+      - { name: review_score, type: categorical }
+    measures:
+      - { name: reviews, description: Reviews of orders of any status., agg: count, expr: review_id }
+      - { name: review_score_total, agg: sum, expr: review_score }
+
+  - name: customers
+    description: One row per person (customer_unique_id), located by their most recent order.
+    model: ref('dim_customer')
+    entities:
+      - { name: customer, type: primary, expr: customer_unique_id }
+    dimensions:
+      - { name: state_code, type: categorical }
+      - { name: city, type: categorical }
+      - { name: region_name, type: categorical }
+
+  - name: customer_sales
+    description: One row per person with at least one sale, and how many sales they made.
+    model: ref('customer_delivered_orders')
+    defaults: { agg_time_dimension: first_sale_date }
+    primary_entity: customer_sale   # dimensions below are customer_sale__*; join to customers via customer
+    entities:
+      - { name: customer, type: unique, expr: customer_unique_id }
+    dimensions:
+      - name: first_sale_date
+        description: Purchase date of the person's first delivered order.
+        type: time
+        type_params: { time_granularity: day }
+      - name: is_repeat_customer
+        description: True for a person with more than one delivered order.
+        type: categorical
+        expr: delivered_orders > 1
+    measures:
+      - { name: customers_with_sale, description: People with at least one delivered order., agg: count, expr: customer_unique_id }
+      - name: repeat_customers
+        description: People with more than one delivered order.
+        agg: sum
+        expr: case when delivered_orders > 1 then 1 else 0 end
+
+  - name: products
+    description: One row per product.
+    model: ref('dim_product')
+    entities:
+      - { name: product, type: primary, expr: product_id }
+    dimensions:
+      - { name: category_name_en, type: categorical }
+      - { name: category_name_pt, type: categorical }
+
+  - name: sellers
+    description: One row per seller.
+    model: ref('dim_seller')
+    entities:
+      - { name: seller, type: primary, expr: seller_id }
+    dimensions:
+      - { name: state_code, type: categorical }
+      - { name: city, type: categorical }
+      - { name: region_name, type: categorical }

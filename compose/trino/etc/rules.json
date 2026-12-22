@@ -1,7 +1,8 @@
 {
   "catalogs": [
-    { "user": "engineer", "catalog": "(lake_engineer|lake_analyst|system)", "allow": "all" },
+    { "user": "engineer", "catalog": "(lake_engineer|lake_analyst|lake_bi|system)", "allow": "all" },
     { "user": "openmetadata", "catalog": "(lake_engineer|system)", "allow": "read-only" },
-    { "user": "analyst", "catalog": "(lake_analyst|system)", "allow": "read-only" }
+    { "user": "analyst", "catalog": "(lake_analyst|system)", "allow": "read-only" },
+    { "user": "superset", "catalog": "(lake_bi|system)", "allow": "read-only" }
   ]
 }

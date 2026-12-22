@@ -1,6 +1,6 @@
 # Implementation notes
 
-Companion to [PLAN.md](PLAN.md). PLAN.md says what the lab is for; this file records how it is built and the decisions taken along the way. Phases 1 to 3 are agreed in detail; phases 4 to 8 are revisited when we reach them.
+Companion to [PLAN.md](PLAN.md). PLAN.md says what the lab is for; this file records how it is built and the decisions taken along the way. Phases 1 to 4 are built; phases 5 to 8 are planned in detail when we reach them.
 
 ## Decisions
 
@@ -18,6 +18,9 @@ Companion to [PLAN.md](PLAN.md). PLAN.md says what the lab is for; this file rec
 | OpenMetadata (phase 3) | Server without Airflow; ingestion on demand with the `metadata` CLI | Saves several GB of memory; ingestion is a step, like `dbt build` |
 | DuckDB | Second read engine from phase 1, through the same Polaris catalog. Read-mostly; Spark and dbt-trino write | Proves compute is swappable; DuckDB is in-process, not a shared server |
 | Gold layer content | **Facts only.** No `revenue`, `is_late` or `is_repeat_customer` columns; amounts are kept separate under explicit names | These three definitions are the semantic traps the lab tests. They are defined in the metrics layer and the ontology, so the AI experiment can show whether those layers help. Pre-computed in gold, they would give the raw condition the answers (see phase 2) |
+| Metrics layer (phase 4) | MetricFlow semantic models and metrics in the dbt project. Helper models in a `semantic` namespace, not in gold. Only simple, ratio and derived metrics | Definitions live in one place. The metric types are the ones the Ossie export carries without loss |
+| BI access (phase 4) | Superset reads only `metrics` tables, which are generated from MetricFlow SQL, through a `bi` principal that may read nothing else | Superset 6.1 cannot query MetricFlow (planned for 7.0). Generated tables keep the definitions in MetricFlow, and the BI tool cannot fall back to gold and re-derive them |
+| Ossie export (phase 4) | `semantic/olist.ossie.yaml`, converted from MetricFlow's manifest by `just semantic` and committed | A versioned, vendor-neutral copy of the semantic model for the ontology and AI phases; Git shows how it changes |
 
 ## Phase 1: foundations
 
@@ -106,9 +109,11 @@ Agreed on 2026-12-22, before the metrics layer and the ontology are built. They 
 | Sale | An order with status `delivered`. Other statuses are not sales | 96,478 delivered orders |
 | Revenue (GMV) | Sum of item prices (`item_price`) of delivered orders; excludes freight and is not based on payments. Attributed to the order's purchase date | 13,221,498.11 |
 | Revenue variants (named, never called just "revenue") | `gmv_plus_freight`: item prices + freight of delivered orders. `payments_delivered`: payment values of delivered orders | 15,419,773.75 / 15,422,461.77 |
-| Late delivery | A delivered order whose delivery to the customer is after its estimated delivery date | (phase 4) |
-| Customer | A person, identified by `customer_unique_id`. `customer_id` is per order and does not identify a person | 96,096 people |
-| Repeat customer | A person with more than one delivered order | (phase 4) |
+| Late delivery | A delivered order whose delivery to the customer is after its estimated delivery date. Dates are compared, not timestamps | 6,534 late of 96,478 sales (6.77%) |
+| Customer | A person, identified by `customer_unique_id`. `customer_id` is per order and does not identify a person | 96,096 people; 93,358 with a sale |
+| Repeat customer | A person with more than one delivered order | 2,801 of 93,358 people with a sale (3.00%) |
+
+The traps give clearly wrong numbers: comparing timestamps instead of dates gives 7,826 late deliveries, and counting repeat customers by `customer_id` gives 0. The 8 delivered orders without a delivery date are not counted as late.
 
 ### AI experiment approach
 
@@ -124,22 +129,24 @@ Commands: `just access-check`, `just up-gov` (core plus OpenMetadata), `just cat
 | --- | --- | --- |
 | Polaris `root` | `.env`, bootstrap | Only `polaris-setup` uses it |
 | Polaris `engineer` (role `engineer_role` → `lake_engineer`) | [compose/polaris/setup.sh](../compose/polaris/setup.sh) | Manage everything in the `lake` catalog. Used by Spark, dbt, Trino's `lake_engineer` catalog, the checks |
-| Polaris `analyst` (role `analyst_role` → `lake_analyst`) | same | List namespaces; read tables in `silver` and `gold`. Nothing in `bronze`, no writes |
-| Trino `engineer` | password in `.env` | Catalogs `lake_engineer`, `lake_analyst` |
+| Polaris `analyst` (role `analyst_role` → `lake_analyst`) | same | List namespaces; read tables in `silver`, `gold`, `semantic` and `metrics` (phase 4). Nothing in `bronze`, no writes |
+| Polaris `bi` (role `bi_role` → `lake_bi`, phase 4) | same | List namespaces; read tables in `metrics` only |
+| Trino `engineer` | password in `.env` | Catalogs `lake_engineer`, `lake_analyst`, `lake_bi` |
 | Trino `analyst` | password in `.env` | Catalog `lake_analyst`, read only |
 | Trino `openmetadata` | password in `.env` | Catalog `lake_engineer`, read only (metadata ingestion) |
+| Trino `superset` (phase 4) | password in `.env` | Catalog `lake_bi`, read only. Used by Superset |
 
 Data access is decided once, in Polaris. Trino has only one rule of its own ([compose/trino/etc/rules.json](../compose/trino/etc/rules.json)): which Trino user may use which Trino catalog. Each Trino catalog logs in to Polaris as one principal, so the analyst's limits hold in Trino, in DuckDB and in any other engine. They also hold at the storage level: Polaris vends the analyst read-only credentials scoped to one table.
 
 ### How credentials flow
 
-- Polaris generates each principal's client id and secret (its API does not accept a chosen client id). `polaris-setup` creates the principals once and saves their credentials to the `polaris-creds` volume as `engineer.env` and `analyst.env`; engines read them at start. If a saved file is lost, setup resets that principal's credentials (feature `ENABLE_CREDENTIAL_RESET`).
+- Polaris generates each principal's client id and secret (its API does not accept a chosen client id). `polaris-setup` creates the principals once and saves their credentials to the `polaris-creds` volume as `engineer.env` and `analyst.env` (and `bi.env` since phase 4); engines read them at start. If a saved file is lost, setup resets that principal's credentials (feature `ENABLE_CREDENTIAL_RESET`).
 - Trino accepts passwords only over HTTPS, and so do its Python client and dbt-trino. `trino-auth-init` creates a self-signed certificate (names `trino`, `localhost`) once and rewrites the bcrypt password file from `.env` on every start; both live in the `trino-auth` volume. Clients use port 8443 and trust that certificate. Plain HTTP (8080) stays on inside the network for Trino's internal traffic only.
 - `just init` adds keys that are new in `.env.example` to an existing `.env` with random values, and never changes existing values.
 
 ### Exit check
 
-`just access-check` (12 checks plus a storage check), all passing:
+`just access-check` (12 checks plus a storage check at the end of phase 3; 18 since phase 4 added the `superset` and `bi` checks), all passing:
 
 - Trino: engineer reads bronze; analyst reads silver and gold; analyst is refused on bronze (by Polaris: `not authorized for op LOAD_TABLE_WITH_READ_DELEGATION`), cannot list bronze tables, cannot create tables, cannot use `lake_engineer` (Trino rule); a wrong password is refused.
 - DuckDB, with no Trino involved: engineer reads bronze; analyst reads gold, is refused on bronze and cannot create a table.
@@ -152,11 +159,11 @@ A refusal only counts if the error says access was denied, so an unrelated failu
 - `governance` profile: OpenMetadata server 2.1.2 (http://localhost:8585), its own Postgres database (user and password from `.env`), Elasticsearch, and a one-shot schema migration. No Airflow: the server runs with the pipeline client disabled, and ingestion runs on demand.
 - `just catalog` runs `dbt docs generate`, then [scripts/openmetadata/catalog.py](../scripts/openmetadata/catalog.py) in the `om-ingest` container (the `metadata` CLI with the Trino and dbt connectors):
   1. replaces the default `admin` password with `OM_ADMIN_PASSWORD` on first run (login `admin@open-metadata.org`);
-  2. ingests `bronze`, `silver` and `gold` from Trino's `lake_engineer` catalog as the `openmetadata` user;
+  2. ingests `bronze`, `silver`, `gold`, `semantic` and `metrics` (phase 4) from Trino's `lake_engineer` catalog as the `openmetadata` user;
   3. ingests dbt's manifest, catalog and run results: descriptions, tests and lineage bronze → silver → gold;
   4. registers each Olist CSV as a container (storage service `olist_raw_files`) and adds lineage CSV → bronze table through the pipeline `lakehouse_spark.load_bronze`;
   5. checks that `gold.fct_orders` traces back to the raw files.
-- Result: 30 tables (10 bronze including `smoke`, 11 silver including seeds, 9 gold) and lineage from every gold fact down to its CSV files. Safe to re-run.
+- Result: 39 tables (10 bronze including `smoke`, 11 silver including seeds, 9 gold; since phase 4 also 2 semantic, 7 metrics) and lineage from every gold fact down to its CSV files. Safe to re-run.
 - Memory with `core` + `governance`, measured after a full pipeline: about 7.5 GB (Trino 3.3 GB after dbt, Elasticsearch 1.7 GB, OpenMetadata 1.4 GB, Polaris 0.6 GB). A clean `just nuke`, `just up-gov`, `just pipeline`, `just access-check`, `just catalog` takes about 4 minutes.
 
 ### Findings
@@ -174,8 +181,74 @@ A refusal only counts if the error says access was denied, so an unrelated failu
 - OpenMetadata signs its tokens with the default key pair shipped in its image.
 - Neither matters on a laptop; both would be replaced in any shared setup.
 
+## Phase 4: metrics layer
+
+Commands: `just semantic` (build, validate, metric tables, Ossie export), `just mf ...` (MetricFlow CLI), `just up-semantic` (core plus Superset, http://localhost:8088, login `admin` with `SUPERSET_ADMIN_PASSWORD`), `just superset` (connection, datasets, charts, dashboard), `just metrics-check`, `just trino superset`.
+
+### MetricFlow
+
+- dbt-metricflow 0.16.0 (metricflow 0.214.0) with the `dbt-trino` extra, in the tools image. `mf` queries Trino as the engineer, through dbt's profile.
+- [dbt/models/semantic/](../dbt/models/semantic/):
+  - `metricflow_time_spine`: one row per day, 2016 to 2019.
+  - `customer_delivered_orders`: one row per person with a sale and their number of sales. It supports the repeat-customer definition and lives in the `semantic` namespace, not in gold.
+  - [semantic_models.yml](../dbt/models/semantic/semantic_models.yml): `orders`, `order_items`, `payments`, `reviews` over the gold facts; `customers`, `products`, `sellers` over the dimensions; `customer_sales` over the helper model.
+    - Entities are `order_id`, `order_item`, `payment`, `review`, `customer`, `product` and `seller`. `customer` is `customer_unique_id`, a person.
+    - Every delivered-only rule is written out as a measure expression, so the definition can be read in the manifest and the Ossie file.
+  - [metrics.yml](../dbt/models/semantic/metrics.yml): 16 metrics.
+    - Revenue: `gmv` (revenue), `gmv_plus_freight`, `payments_delivered`.
+    - Volume: `orders_placed`, `delivered_orders` (sales), `items_sold`, `average_order_value`.
+    - Delivery: `late_deliveries`, `late_delivery_rate`.
+    - Customers: `customers`, `customers_with_sale`, `repeat_customers`, `repeat_customer_rate`.
+    - Reviews: `reviews`, `review_score_sum`, `average_review_score`.
+  - Only simple and ratio metrics are used.
+- Dimensions reach across entities. For example, GMV can be split by `customer__region_name`, `product__category_name_en`, `seller__region_name` or `metric_time__month`. Payments reach customers only through orders (two hops), so `payments_delivered` is not split by customer.
+- Repeat customers are dated by the person's first sale (`customer_sales.first_sale_date`).
+
+### Metric tables and Superset
+
+- [scripts/semantic/metric_tables.py](../scripts/semantic/metric_tables.py) writes 7 tables in `lake_engineer.metrics`: `sales_monthly`, `sales_by_customer_state`, `sales_by_category`, `sales_by_seller_state`, `payments_by_type`, `customers_by_first_sale_month`, `customers_by_region`.
+  - Each table is one `mf query --explain`, run as `CREATE OR REPLACE TABLE`. No business logic is written by hand.
+  - Each ratio is stored next to its numerator and denominator.
+- Superset 6.1.0 (`semantic` profile) is built with the Trino driver and keeps its metadata in SQLite on a volume.
+  - [scripts/bi/superset_setup.py](../scripts/bi/superset_setup.py) uses the REST API and is safe to re-run.
+  - It connects to Trino over HTTPS as `superset` (catalog `lake_bi`) and creates one dataset per metric table.
+  - It saves Superset metrics named, labelled and described as in MetricFlow. Ratios are `SUM(numerator) / SUM(denominator)`, so they stay correct at any grouping.
+  - It also creates 8 charts and the dashboard "Olist sales (metrics layer)".
+
+### Ossie export
+
+`just semantic` converts `target/semantic_manifest.json` with the Apache Ossie dbt converter (`ossie-dbt msi-to-ossie`) into [semantic/olist.ossie.yaml](../semantic/olist.ossie.yaml).
+- What the export contains:
+  - The 7 datasets, with their relationships, all 16 metrics with labels and descriptions, and the time spine as a dbt extension.
+  - Nothing is dropped, and the converter printed no warnings.
+- Neither package is on PyPI. `apache-ossie` (core types, `python/` in apache/ossie) and `apache-ossie-dbt` (`dbt/` in apache/ossie-converters) are installed from pinned commits.
+- The converter marks any SQL using `CAST` as non-portable and keeps it under `nonportable_dialects: ANSI_SQL`. This applies to `delivery_date`, `is_late`, `late_deliveries` and `late_delivery_rate`. The definition is still there; the converter only declines to promise that every warehouse reads it the same way.
+
+### Exit check
+
+A clean `just nuke`, `up-gov`, `up-semantic`, `smoke`, `pipeline`, `semantic`, `superset`, `access-check`, `metrics-check`, `catalog` passes end to end in about 5.5 minutes.
+
+`just metrics-check`: 38 checks, all passing. Each compares a value with the reference values in [Business definitions](#business-definitions):
+- MetricFlow directly: 8 metrics.
+- The sum of each metric over every metric table that carries it, read by Trino as `superset`: 18 checks.
+- The same, read by DuckDB as `bi`, plus the late-delivery rate re-aggregated from its parts: 8 checks.
+- Superset's chart data API on the four headline charts: 4 checks. These are skipped if Superset is not running.
+
+`just access-check` adds these:
+- `superset` and `bi` read `metrics`.
+- Polaris refuses both on gold.
+- Trino's rule refuses `superset` on `lake_analyst`.
+
+### Findings
+
+- `order` is a reserved word in Trino, and MetricFlow uses entity names as unquoted SQL aliases. That is why the order entity is called `order_id`.
+- A semantic model with dimensions needs a primary entity. `customer_sales` declares `primary_entity: customer_sale` and joins to customers through its `customer` key (type `unique`).
+- **Readers need `VIEW_LIST` as well as table grants.** Trino's Iceberg REST connector lists views along with tables (`information_schema.tables`, which Superset uses to find tables), and the listing fails if the principal may not list views. Read grants now include `VIEW_LIST` and `VIEW_READ_PROPERTIES`.
+- Trino reads its catalog files at start. A new file in `compose/trino/catalog` needs a Trino restart, and `docker compose up` does not restart a container whose service definition is unchanged.
+- The Superset 6.1.0 image runs Python 3.10, and the Trino client 0.341.0 needs 3.11. Superset gets 0.340.0 (`SUPERSET_TRINO_PY_VERSION`).
+- Superset's dataset update requires every metric it already has, including its default `COUNT(*)`, to be sent back with its expression.
+
 ## Open items for later phases
 
-- Phase 4: Superset cannot read MetricFlow directly; plan is metric views generated from MetricFlow SQL. Check the Ossie converter and MetricFlow's Trino support.
-- Phase 4: implement the business definitions as metrics; fill in the late-delivery and repeat-customer reference values.
+- Phase 5: the ontology can import the semantic model from `semantic/olist.ossie.yaml`.
 - Phase 6: which model runs first. Questions: written by the project owner then (see AI experiment approach).

@@ -4,6 +4,8 @@ set windows-shell := ["powershell.exe", "-NoLogo", "-NoProfile", "-Command"]
 dc := "docker compose --env-file compose/versions.env --env-file .env -f compose/docker-compose.yml"
 core := dc + " --profile core"
 gov := dc + " --profile core --profile governance"
+sem := dc + " --profile core --profile semantic"
+all := dc + " --profile core --profile governance --profile semantic --profile ingest"
 
 default:
     @just --list
@@ -20,13 +22,17 @@ up: init
 up-gov: init
     {{gov}} up -d --build --wait
 
+# Start the core stack plus Superset (http://localhost:8088)
+up-semantic: init
+    {{sem}} up -d --build --wait
+
 # Stop the stack (all profiles), keep data
 down:
-    {{gov}} down
+    {{all}} down
 
 # Stop the stack (all profiles) and delete all data volumes
 nuke:
-    {{gov}} down -v
+    {{all}} down -v
 
 # Show service status
 ps:
@@ -77,9 +83,28 @@ catalog:
     {{core}} exec -T -w /work/dbt tools dbt docs generate --quiet
     {{dc}} --profile ingest run --rm om-ingest python openmetadata/catalog.py
 
-# Interactive SQL shells. `just trino` logs in as engineer; `just trino analyst` as analyst.
+# Run MetricFlow in the tools container, e.g. `just mf query --metrics gmv --group-by metric_time__year`
+mf *args:
+    {{core}} exec -T -w /work/dbt tools mf {{args}}
+
+# Phase 4: build the semantic models, validate MetricFlow, write the metric tables, export Ossie YAML
+semantic:
+    {{core}} exec -T -w /work/dbt tools dbt build --select models/semantic
+    {{core}} exec -T -w /work/dbt tools mf validate-configs
+    {{core}} exec -T tools python scripts/semantic/metric_tables.py
+    {{core}} exec -T -w /work/dbt tools ossie-dbt msi-to-ossie -i target/semantic_manifest.json -o /work/semantic/olist.ossie.yaml --model-name olist
+
+# Phase 4: set up Superset's connection, datasets, charts and dashboard (needs `just up-semantic`)
+superset:
+    {{core}} exec -T tools python scripts/bi/superset_setup.py
+
+# Phase 4 exit check: reference values from MetricFlow, the metric tables (Trino, DuckDB) and Superset
+metrics-check:
+    {{core}} exec -T tools python scripts/checks/metrics_check.py
+
+# Interactive SQL shells. `just trino` logs in as engineer; `just trino analyst` or `just trino superset` as those users.
 trino user="engineer":
-    @$e = Get-Content .env | ConvertFrom-StringData; $cat = @{ engineer = 'lake_engineer'; analyst = 'lake_analyst' }['{{user}}']; {{core}} exec -e TRINO_PASSWORD=$($e['TRINO_{{uppercase(user)}}_PASSWORD']) trino trino --server https://localhost:8443 --truststore-path /etc/trino/auth/trino.crt --user {{user}} --password --catalog $cat
+    @$e = Get-Content .env | ConvertFrom-StringData; $cat = @{ engineer = 'lake_engineer'; analyst = 'lake_analyst'; superset = 'lake_bi' }['{{user}}']; {{core}} exec -e TRINO_PASSWORD=$($e['TRINO_{{uppercase(user)}}_PASSWORD']) trino trino --server https://localhost:8443 --truststore-path /etc/trino/auth/trino.crt --user {{user}} --password --catalog $cat
 
 spark-sql:
     {{core}} exec spark /opt/spark/bin/spark-sql

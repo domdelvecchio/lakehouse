@@ -1,5 +1,6 @@
 # Local lakehouse lab. Run through the justfile, which loads versions.env and ../.env.
-# Profiles: core (phases 1-2), governance (phase 3: OpenMetadata). semantic and ai come later.
+# Profiles: core (phases 1-2), governance (phase 3: OpenMetadata), semantic (phase 4: Superset).
+# ai comes later.
 name: lakehouse
 
 # Everything an engine knows about the lake: the catalog URL. Its catalog login (the
@@ -20,6 +21,9 @@ x-tools-build: &tools-build
     DBT_TRINO_VERSION: ${DBT_TRINO_VERSION}
     BCRYPT_VERSION: ${BCRYPT_VERSION}
     CRYPTOGRAPHY_VERSION: ${CRYPTOGRAPHY_VERSION}
+    DBT_METRICFLOW_VERSION: ${DBT_METRICFLOW_VERSION}
+    OSSIE_COMMIT: ${OSSIE_COMMIT}
+    OSSIE_CONVERTERS_COMMIT: ${OSSIE_CONVERTERS_COMMIT}
 
 services:
   # ---------- storage ----------
@@ -141,6 +145,7 @@ services:
       TRINO_ENGINEER_PASSWORD: ${TRINO_ENGINEER_PASSWORD}
       TRINO_ANALYST_PASSWORD: ${TRINO_ANALYST_PASSWORD}
       TRINO_OPENMETADATA_PASSWORD: ${TRINO_OPENMETADATA_PASSWORD}
+      TRINO_SUPERSET_PASSWORD: ${TRINO_SUPERSET_PASSWORD}
     volumes:
       - ./trino/auth_init.py:/lab/auth_init.py:ro
       - trino-auth:/auth
@@ -208,11 +213,14 @@ services:
       PYTHONPATH: /work/scripts
       TRINO_ENGINEER_PASSWORD: ${TRINO_ENGINEER_PASSWORD}
       TRINO_ANALYST_PASSWORD: ${TRINO_ANALYST_PASSWORD}
+      TRINO_SUPERSET_PASSWORD: ${TRINO_SUPERSET_PASSWORD}
+      SUPERSET_ADMIN_PASSWORD: ${SUPERSET_ADMIN_PASSWORD}
     volumes:
       - ../scripts:/work/scripts:ro
       - ../ingest:/work/ingest     # rw: download.py records the checksum manifest
       - ../data:/work/data
       - ../dbt:/work/dbt
+      - ../semantic:/work/semantic   # rw: the Ossie export (just semantic)
       - trino-auth:/run/trino-auth:ro
       - polaris-creds:/run/polaris-creds:ro
     mem_limit: 2g
@@ -313,10 +321,40 @@ services:
       - trino-auth:/run/trino-auth:ro
     profiles: [ingest]
 
+  # ---------- semantic (phase 4): Superset on the metric tables, http://localhost:8088 ----------
+  superset:
+    build:
+      context: ./superset
+      args:
+        SUPERSET_TAG: ${SUPERSET_TAG}
+        TRINO_PY_VERSION: ${SUPERSET_TRINO_PY_VERSION}
+    image: lakehouse/superset:${SUPERSET_TAG}
+    depends_on:
+      trino: { condition: service_healthy }
+    entrypoint: ["/bin/sh", "/app/lab/entrypoint.sh"]
+    environment:
+      SUPERSET_CONFIG_PATH: /app/lab/superset_config.py
+      SUPERSET_SECRET_KEY: ${SUPERSET_SECRET_KEY}
+      SUPERSET_ADMIN_PASSWORD: ${SUPERSET_ADMIN_PASSWORD}
+    volumes:
+      - ./superset/entrypoint.sh:/app/lab/entrypoint.sh:ro
+      - ./superset/superset_config.py:/app/lab/superset_config.py:ro
+      - superset-home:/app/superset_home
+      - trino-auth:/run/trino-auth:ro   # trusts Trino's certificate
+    ports: ["8088:8088"]
+    mem_limit: 1g
+    healthcheck:
+      test: ["CMD", "curl", "-sf", "http://localhost:8088/health"]
+      interval: 5s
+      timeout: 5s
+      retries: 60
+    profiles: [semantic]
+
 volumes:
   storage-data:
   catalog-db-data:
   om-db-data:
   om-search-data:
-  polaris-creds:   # engineer.env, analyst.env: Polaris logins issued by polaris-setup
+  superset-home:   # Superset metadata (SQLite)
+  polaris-creds:   # engineer.env, analyst.env, bi.env: Polaris logins issued by polaris-setup
   trino-auth:      # Trino TLS certificate and password file

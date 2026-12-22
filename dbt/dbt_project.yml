@@ -21,6 +21,8 @@ models:
       +schema: silver
     gold:
       +schema: gold
+    semantic:   # helper models for the metrics layer (MetricFlow); business definitions live here
+      +schema: semantic
 
 seeds:
   olist:
