@@ -104,6 +104,11 @@ services:
       AWS_REGION: ${S3_REGION}
       # Lets setup re-issue a principal's credentials if the saved copy is lost.
       polaris.features."ENABLE_CREDENTIAL_RESET": "true"
+      # Cache vended storage credentials for 60 s only. The cache times entries with the
+      # Docker VM's clock, which stops while the laptop sleeps; with a long cache Polaris
+      # hands out credentials that expired during sleep (S3 403 "access key ID does not
+      # exist") until it restarts. With 60 s it fetches fresh ones within a minute of waking.
+      polaris.features."STORAGE_CREDENTIAL_CACHE_DURATION_SECONDS": "60"
     ports: ["8181:8181"]
     mem_limit: 1536m
     healthcheck:

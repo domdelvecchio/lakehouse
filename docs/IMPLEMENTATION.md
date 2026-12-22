@@ -13,6 +13,8 @@ Companion to [PLAN.md](PLAN.md). PLAN.md says what the lab is for; this file rec
 | Secrets | `.env` (git-ignored), created by `just init` with random values from `.env.example` | No secret in the repo |
 | Spark | 4.1 with Iceberg 1.12.0 | Newest Spark line with an Iceberg runtime |
 | Access control (phase 3) | Polaris enforces data access. Trino gets one catalog per role (`lake_engineer`, `lake_analyst`), each with its own Polaris principal; Trino only maps users to catalogs. Trino logins over HTTPS | One policy covers every engine, including DuckDB and Spark |
+| Business definitions | Agreed before phase 4 (see [Business definitions](#business-definitions)). Revenue is **GMV**: item prices of delivered orders | They decide what a correct answer is, so they are fixed before any AI run, not after |
+| AI question set | Written by the project owner when the platform is in use, as a real user would. Not frozen in advance. The semantic layers are tagged in Git before the first run; any later change to them is a new tagged version with its own results | Mirrors real use. Tagging the layers, rather than freezing the questions, is what keeps the layers from being tuned to the test |
 | OpenMetadata (phase 3) | Server without Airflow; ingestion on demand with the `metadata` CLI | Saves several GB of memory; ingestion is a step, like `dbt build` |
 | DuckDB | Second read engine from phase 1, through the same Polaris catalog. Read-mostly; Spark and dbt-trino write | Proves compute is swappable; DuckDB is in-process, not a shared server |
 | Gold layer content | **Facts only.** No `revenue`, `is_late` or `is_repeat_customer` columns; amounts are kept separate under explicit names | These three definitions are the semantic traps the lab tests. They are defined in the metrics layer and the ontology, so the AI experiment can show whether those layers help. Pre-computed in gold, they would give the raw condition the answers (see phase 2) |
@@ -95,9 +97,22 @@ Reference totals (all orders): items 13,591,643.70; freight 2,251,909.54; paymen
 - Trino drops Iceberg tables with purge; Polaris refuses that unless the catalog sets `polaris.config.drop-with-purge.enabled`. Set in [compose/polaris/setup.sh](../compose/polaris/setup.sh), which now re-applies catalog properties to an existing catalog.
 - dbt models use `on_table_exists: replace` (`CREATE OR REPLACE TABLE`); only seeds drop tables.
 
-### Still open in phase 2
+### Business definitions
 
-- Undecided: whether the AI question set and its answers are written and frozen before the metrics and ontology exist (as PLAN.md proposes), and who writes them. To revisit before phase 4.
+Agreed on 2026-12-22, before the metrics layer and the ontology are built. They are the reference for what a correct answer is in the AI experiment.
+
+| Term | Definition | Reference value |
+| --- | --- | --- |
+| Sale | An order with status `delivered`. Other statuses are not sales | 96,478 delivered orders |
+| Revenue (GMV) | Sum of item prices (`item_price`) of delivered orders; excludes freight and is not based on payments. Attributed to the order's purchase date | 13,221,498.11 |
+| Revenue variants (named, never called just "revenue") | `gmv_plus_freight`: item prices + freight of delivered orders. `payments_delivered`: payment values of delivered orders | 15,419,773.75 / 15,422,461.77 |
+| Late delivery | A delivered order whose delivery to the customer is after its estimated delivery date | (phase 4) |
+| Customer | A person, identified by `customer_unique_id`. `customer_id` is per order and does not identify a person | 96,096 people |
+| Repeat customer | A person with more than one delivered order | (phase 4) |
+
+### AI experiment approach
+
+This replaces PLAN.md's "freeze the question set and gold answers before the first run". The project owner writes the questions when the platform is in use, as a real user would. Fairness comes from two rules instead: the business definitions above are fixed now, and the metrics and ontology are tagged in Git before the first AI run. If a run shows a gap and the layers are improved, that is a new tagged version, reported separately.
 
 ## Phase 3: governance and discovery
 
@@ -151,6 +166,7 @@ A refusal only counts if the error says access was denied, so an unrelated failu
 - Trino reports a Polaris refusal as `ICEBERG_CATALOG_ERROR: Failed to load table`; the `ForbiddenException` is in the error's cause chain.
 - OpenMetadata's own Postgres image creates its users with fixed passwords, so the lab uses its pinned Postgres image with an init script instead.
 - OpenMetadata's lineage API returns at most 3 levels per call: exactly CSV → bronze → silver → gold.
+- **Laptop sleep broke vended credentials** (found 2026-12-22). After the laptop slept about 19 hours with the stack running, every table load failed with S3 403 "The access key ID you provided does not exist", for every engine. Polaris caches vended credentials and times the cache with the Docker VM's clock, which stops while the host sleeps (the VM counted 0.4 h of the 19.2 h). It kept serving credentials that SeaweedFS, checking real time, had expired. Restarting Polaris fixed it; the lasting fix caps the cache at 60 s (`STORAGE_CREDENTIAL_CACHE_DURATION_SECONDS`), so after waking Polaris fetches fresh credentials within a minute. Access control was never affected: requests failed, nothing extra was allowed.
 
 ### Known lab shortcuts
 
@@ -161,4 +177,5 @@ A refusal only counts if the error says access was denied, so an unrelated failu
 ## Open items for later phases
 
 - Phase 4: Superset cannot read MetricFlow directly; plan is metric views generated from MetricFlow SQL. Check the Ossie converter and MetricFlow's Trino support.
-- Phase 6: who writes and approves the question set; which model runs first.
+- Phase 4: implement the business definitions as metrics; fill in the late-delivery and repeat-customer reference values.
+- Phase 6: which model runs first. Questions: written by the project owner then (see AI experiment approach).
