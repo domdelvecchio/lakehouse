@@ -1,0 +1,17 @@
+#!/bin/sh
+# Git pre-commit hook (install with `just hooks`): when ontology files are staged, check that
+# every Turtle file parses and that the SHACL shapes pass their tests. Runs on the host with uv
+# (no stack, about 10 seconds on first use while uv fetches the packages, then 1 to 2 seconds).
+# Skip once with `git commit --no-verify`.
+git diff --cached --name-only | grep -q '^ontology/' || exit 0
+
+versions=compose/versions.env
+pyshacl=$(sed -n 's/^PYSHACL_VERSION=//p' "$versions")
+rdflib=$(sed -n 's/^RDFLIB_VERSION=//p' "$versions")
+if ! command -v uv >/dev/null 2>&1; then
+  echo "pre-commit: uv not found; run \`just shapes-test\` instead, or install uv." >&2
+  exit 1
+fi
+echo "pre-commit: ontology changed, running the shape tests"
+exec uv run --quiet --no-project --python 3.12 --with "pyshacl==$pyshacl" --with "rdflib==$rdflib" \
+  python scripts/ontology/shapes_test.py ontology

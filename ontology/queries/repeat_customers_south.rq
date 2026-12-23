@@ -1,0 +1,9 @@
+# PLAN.md's example: customers in the South region with more than one delivered order.
+# expect: 391
+PREFIX : <https://lakehouse.lab/olist/ontology#>
+PREFIX skos: <http://www.w3.org/2004/02/skos/core#>
+SELECT (COUNT(DISTINCT ?customer) AS ?value) WHERE {
+  ?customer a :RepeatCustomer ; :locatedIn ?state .
+  ?state skos:broader ?region .
+  ?region skos:prefLabel "South"@en .
+}

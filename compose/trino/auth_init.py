@@ -22,6 +22,7 @@ USERS = {  # Trino user -> env var holding its password
     "analyst": "TRINO_ANALYST_PASSWORD",
     "openmetadata": "TRINO_OPENMETADATA_PASSWORD",
     "superset": "TRINO_SUPERSET_PASSWORD",
+    "ontop": "TRINO_ONTOP_PASSWORD",
 }
 
 pem, crt = AUTH / "trino.pem", AUTH / "trino.crt"

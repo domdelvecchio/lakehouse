@@ -1,5 +1,6 @@
 # Local lakehouse lab. Run through the justfile, which loads versions.env and ../.env.
-# Profiles: core (phases 1-2), governance (phase 3: OpenMetadata), semantic (phase 4: Superset).
+# Profiles: core (phases 1-2), governance (phase 3: OpenMetadata), semantic (phase 4: Superset),
+# ontology (phase 5: Ontop).
 # ai comes later.
 name: lakehouse
 
@@ -24,6 +25,8 @@ x-tools-build: &tools-build
     DBT_METRICFLOW_VERSION: ${DBT_METRICFLOW_VERSION}
     OSSIE_COMMIT: ${OSSIE_COMMIT}
     OSSIE_CONVERTERS_COMMIT: ${OSSIE_CONVERTERS_COMMIT}
+    PYSHACL_VERSION: ${PYSHACL_VERSION}
+    RDFLIB_VERSION: ${RDFLIB_VERSION}
 
 services:
   # ---------- storage ----------
@@ -146,6 +149,7 @@ services:
       TRINO_ANALYST_PASSWORD: ${TRINO_ANALYST_PASSWORD}
       TRINO_OPENMETADATA_PASSWORD: ${TRINO_OPENMETADATA_PASSWORD}
       TRINO_SUPERSET_PASSWORD: ${TRINO_SUPERSET_PASSWORD}
+      TRINO_ONTOP_PASSWORD: ${TRINO_ONTOP_PASSWORD}
     volumes:
       - ./trino/auth_init.py:/lab/auth_init.py:ro
       - trino-auth:/auth
@@ -214,6 +218,7 @@ services:
       TRINO_ENGINEER_PASSWORD: ${TRINO_ENGINEER_PASSWORD}
       TRINO_ANALYST_PASSWORD: ${TRINO_ANALYST_PASSWORD}
       TRINO_SUPERSET_PASSWORD: ${TRINO_SUPERSET_PASSWORD}
+      TRINO_ONTOP_PASSWORD: ${TRINO_ONTOP_PASSWORD}
       SUPERSET_ADMIN_PASSWORD: ${SUPERSET_ADMIN_PASSWORD}
     volumes:
       - ../scripts:/work/scripts:ro
@@ -221,6 +226,7 @@ services:
       - ../data:/work/data
       - ../dbt:/work/dbt
       - ../semantic:/work/semantic   # rw: the Ossie export (just semantic)
+      - ../ontology:/work/ontology   # rw: generated vocabularies, metrics.ttl, build/ (just ontology)
       - trino-auth:/run/trino-auth:ro
       - polaris-creds:/run/polaris-creds:ro
     mem_limit: 2g
@@ -349,6 +355,33 @@ services:
       timeout: 5s
       retries: 60
     profiles: [semantic]
+
+  # ---------- ontology (phase 5): Ontop SPARQL endpoint over Trino, http://localhost:8081/sparql ----------
+  ontop:
+    build:
+      context: ./ontop
+      args:
+        ONTOP_TAG: ${ONTOP_TAG}
+        TRINO_JDBC_VERSION: ${TRINO_JDBC_VERSION}
+    image: lakehouse/ontop:${ONTOP_TAG}-trino${TRINO_JDBC_VERSION}
+    depends_on:
+      trino: { condition: service_healthy }
+    entrypoint: ["/bin/sh", "/lab/entrypoint.sh"]
+    environment:
+      TRINO_ONTOP_PASSWORD: ${TRINO_ONTOP_PASSWORD}
+      ONTOP_JAVA_ARGS: -Xmx1g
+    volumes:
+      - ./ontop/entrypoint.sh:/lab/entrypoint.sh:ro
+      - ../ontology:/ontology   # rw: `just ontology-check` materialises the graph to build/
+      - trino-auth:/run/trino-auth:ro
+    ports: ["8081:8080"]
+    mem_limit: 1536m
+    healthcheck:
+      test: ["CMD", "/opt/ontop/healthcheck.sh"]
+      interval: 5s
+      timeout: 5s
+      retries: 60
+    profiles: [ontology]
 
 volumes:
   storage-data:

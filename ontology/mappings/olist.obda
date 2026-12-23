@@ -1,0 +1,59 @@
+[PrefixDeclaration]
+:		https://lakehouse.lab/olist/ontology#
+data:		https://lakehouse.lab/olist/data/
+cat:		https://lakehouse.lab/olist/vocab/category/
+geo:		https://lakehouse.lab/olist/vocab/geo/
+rdf:		http://www.w3.org/1999/02/22-rdf-syntax-ns#
+rdfs:		http://www.w3.org/2000/01/rdf-schema#
+xsd:		http://www.w3.org/2001/XMLSchema#
+skos:		http://www.w3.org/2004/02/skos/core#
+
+[MappingDeclaration] @collection [[
+mappingId	customers
+target		data:customer/{customer_unique_id} a :Customer ; :customerUniqueId {customer_unique_id}^^xsd:string ; :locatedIn geo:state/{state_code} .
+source		SELECT customer_unique_id, state_code FROM lenses.dim_customer
+
+mappingId	customer-sales
+target		data:customer/{customer_unique_id} :deliveredOrderCount {delivered_orders}^^xsd:integer .
+source		SELECT customer_unique_id, delivered_orders FROM lenses.customer_delivered_orders
+
+mappingId	repeat-customers
+target		data:customer/{customer_unique_id} a :RepeatCustomer .
+source		SELECT customer_unique_id FROM lenses.customer_delivered_orders WHERE delivered_orders > 1
+
+mappingId	orders
+target		data:order/{order_id} a :Order ; :orderId {order_id}^^xsd:string ; :orderStatus {order_status}^^xsd:string ; :purchaseDate {purchase_date}^^xsd:date ; :placedBy data:customer/{customer_unique_id} .
+source		SELECT order_id, order_status, purchase_date, customer_unique_id FROM lenses.fct_orders
+
+mappingId	order-dates
+target		data:order/{order_id} :deliveryDate {delivery_date}^^xsd:date ; :estimatedDeliveryDate {estimated_delivery_date}^^xsd:date .
+source		SELECT order_id, date(delivered_to_customer_at) AS delivery_date, date(estimated_delivery_at) AS estimated_delivery_date FROM lenses.fct_orders
+
+mappingId	sales
+target		data:order/{order_id} a :Sale .
+source		SELECT order_id FROM lenses.fct_orders WHERE order_status = 'delivered'
+
+mappingId	late-deliveries
+target		data:order/{order_id} a :LateDelivery .
+source		SELECT order_id FROM lenses.fct_orders WHERE order_status = 'delivered' AND delivered_to_customer_at IS NOT NULL AND date(delivered_to_customer_at) > date(estimated_delivery_at)
+
+mappingId	order-items
+target		data:order-item/{order_id}-{order_item_id} a :OrderItem ; :partOfOrder data:order/{order_id} ; :ofProduct data:product/{product_id} ; :soldBy data:seller/{seller_id} ; :itemPrice {item_price}^^xsd:decimal ; :freightValue {freight_value}^^xsd:decimal .
+source		SELECT order_id, order_item_id, product_id, seller_id, item_price, freight_value FROM lenses.fct_order_items
+
+mappingId	payments
+target		data:payment/{order_id}-{payment_sequential} a :Payment ; :paymentType {payment_type}^^xsd:string ; :installments {installments}^^xsd:integer ; :paymentValue {payment_value}^^xsd:decimal . data:order/{order_id} :hasPayment data:payment/{order_id}-{payment_sequential} .
+source		SELECT order_id, payment_sequential, payment_type, installments, payment_value FROM lenses.fct_payments
+
+mappingId	reviews
+target		data:review/{review_id}-{order_id} a :Review ; :reviewOf data:order/{order_id} ; :reviewScore {review_score}^^xsd:integer .
+source		SELECT review_id, order_id, review_score FROM lenses.fct_order_reviews
+
+mappingId	products
+target		data:product/{product_id} a :Product ; :productId {product_id}^^xsd:string ; :inCategory cat:{category_name_pt} .
+source		SELECT product_id, category_name_pt FROM lenses.dim_product
+
+mappingId	sellers
+target		data:seller/{seller_id} a :Seller ; :sellerId {seller_id}^^xsd:string ; :locatedIn geo:state/{state_code} .
+source		SELECT seller_id, state_code FROM lenses.dim_seller
+]]

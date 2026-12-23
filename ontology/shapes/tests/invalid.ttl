@@ -1,0 +1,52 @@
+# One fault per shape. Each `# expect: <Shape>` line names a shape that must report it
+# (scripts/ontology/shapes_test.py). Builds on valid.ttl, which is loaded first.
+@prefix :     <https://lakehouse.lab/olist/ontology#> .
+@prefix cust: <https://lakehouse.lab/olist/data/customer/> .
+@prefix ord:  <https://lakehouse.lab/olist/data/order/> .
+@prefix item: <https://lakehouse.lab/olist/data/order-item/> .
+@prefix pay:  <https://lakehouse.lab/olist/data/payment/> .
+@prefix rev:  <https://lakehouse.lab/olist/data/review/> .
+@prefix prod: <https://lakehouse.lab/olist/data/product/> .
+@prefix sel:  <https://lakehouse.lab/olist/data/seller/> .
+@prefix cat:  <https://lakehouse.lab/olist/vocab/category/> .
+@prefix geo:  <https://lakehouse.lab/olist/vocab/geo/> .
+@prefix region: <https://lakehouse.lab/olist/vocab/geo/region/> .
+@prefix state: <https://lakehouse.lab/olist/vocab/geo/state/> .
+@prefix skos: <http://www.w3.org/2004/02/skos/core#> .
+@prefix xsd:  <http://www.w3.org/2001/XMLSchema#> .
+
+# expect: SaleShape - a sale placed by two customers
+cust:c2 a :Customer ; :locatedIn state:PR .
+ord:o3 a :Order , :Sale ; :placedBy cust:c1 , cust:c2 ;
+    :purchaseDate "2017-11-26"^^xsd:date ; :estimatedDeliveryDate "2017-12-10"^^xsd:date ;
+    :deliveryDate "2017-12-01"^^xsd:date .
+
+# expect: SaleDeliveryDateShape - a sale with a timestamp where a date belongs (the bug SHACL found)
+ord:o4 a :Order , :Sale ; :placedBy cust:c1 ;
+    :purchaseDate "2017-11-26"^^xsd:date ; :estimatedDeliveryDate "2017-12-10"^^xsd:date ;
+    :deliveryDate "2017-12-02 00:22:41" .
+
+# expect: LateDeliveryShape - classed as late, but delivered before the estimated date
+ord:o5 a :Order , :Sale , :LateDelivery ; :placedBy cust:c1 ;
+    :purchaseDate "2017-11-26"^^xsd:date ; :estimatedDeliveryDate "2017-12-10"^^xsd:date ;
+    :deliveryDate "2017-12-05"^^xsd:date .
+
+# expect: RepeatCustomerShape - a repeat customer with one sale
+cust:c3 a :Customer , :RepeatCustomer ; :locatedIn state:PR ; :deliveredOrderCount 1 .
+
+# expect: OrderItemShape - negative price
+item:o1-2 a :OrderItem ; :partOfOrder ord:o1 ; :ofProduct prod:p1 ; :soldBy sel:s1 ;
+    :itemPrice -5.00 ; :freightValue 0.00 .
+
+# expect: PaymentShape - unknown payment type
+pay:o1-2 a :Payment ; :paymentValue 10.00 ; :paymentType "bitcoin" .
+
+# expect: ReviewShape - score 7
+rev:r2-o1 a :Review ; :reviewOf ord:o1 ; :reviewScore 7 .
+
+# expect: ProductCategoryShape - a category not in the scheme
+prod:p2 a :Product ; :inCategory cat:not_a_category .
+
+# expect: StateShape - a state without a region
+state:XX a skos:Concept ; skos:inScheme geo:scheme ; skos:prefLabel "Nowhere"@pt .
+sel:s2 a :Seller ; :locatedIn state:XX .

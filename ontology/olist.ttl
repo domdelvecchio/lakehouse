@@ -1,0 +1,181 @@
+@prefix :       <https://lakehouse.lab/olist/ontology#> .
+@prefix owl:    <http://www.w3.org/2002/07/owl#> .
+@prefix rdf:    <http://www.w3.org/1999/02/22-rdf-syntax-ns#> .
+@prefix rdfs:   <http://www.w3.org/2000/01/rdf-schema#> .
+@prefix xsd:    <http://www.w3.org/2001/XMLSchema#> .
+@prefix skos:   <http://www.w3.org/2004/02/skos/core#> .
+@prefix schema: <https://schema.org/> .
+@prefix dcterms: <http://purl.org/dc/terms/> .
+
+# Olist e-commerce ontology. OWL 2 QL, the profile Ontop reasons with.
+#
+# The data is not copied: mappings/olist.obda maps these classes and properties onto the
+# gold (and semantic) Iceberg tables, and Ontop answers SPARQL by rewriting it to SQL on Trino.
+# Membership of Sale, LateDelivery and RepeatCustomer is decided in the mapping, because
+# OWL 2 QL cannot express "after" or "more than one"; the rule is stated here in rdfs:comment.
+# The definitions are those agreed in docs/IMPLEMENTATION.md (Business definitions).
+
+<https://lakehouse.lab/olist/ontology> a owl:Ontology ;
+    rdfs:label "Olist e-commerce ontology"@en ;
+    dcterms:description "Concepts of the Olist Brazilian marketplace dataset: orders, sales, customers, products, sellers, payments and reviews, with the business definitions used for reporting."@en ;
+    owl:versionInfo "1.0.0" .
+
+# ---------------------------------------------------------------- classes
+
+:Customer a owl:Class ;
+    rdfs:subClassOf schema:Person ;
+    rdfs:label "Customer"@en , "Cliente"@pt ;
+    rdfs:comment """A person who placed at least one order, identified by customer_unique_id. The source column customer_id is issued per order and does NOT identify a person: one person can have several customer_id values. Count customers as distinct Customer instances, never as distinct customer_id values."""@en .
+
+:RepeatCustomer a owl:Class ;
+    rdfs:subClassOf :Customer ;
+    rdfs:label "Repeat customer"@en , "Cliente recorrente"@pt ;
+    rdfs:comment """A customer (person) with more than one sale, i.e. more than one delivered order. Orders that were not delivered do not count. Each repeat customer is also a Customer, and :deliveredOrderCount gives the number of sales."""@en .
+
+:Order a owl:Class ;
+    owl:equivalentClass schema:Order ;
+    rdfs:label "Order"@en , "Pedido"@pt ;
+    rdfs:comment """An order placed on the marketplace, of any status (delivered, shipped, canceled, unavailable, invoiced, processing, created, approved). Not every order is a sale: see Sale."""@en .
+
+:Sale a owl:Class ;
+    rdfs:subClassOf :Order ;
+    rdfs:label "Sale"@en , "Venda"@pt ;
+    rdfs:comment """An order with status delivered. Only sales count towards revenue, the number of sales, late deliveries and repeat customers. Revenue means GMV: the sum of the item prices (:itemPrice of the order's items) of sales, attributed to the order's purchase date (:purchaseDate). Revenue excludes freight and is not based on payments; the variants 'GMV plus freight' and 'payments of delivered orders' are named as such and are never called revenue."""@en .
+
+:LateDelivery a owl:Class ;
+    rdfs:subClassOf :Sale ;
+    rdfs:label "Late delivery"@en , "Entrega atrasada"@pt ;
+    rdfs:comment """A sale (delivered order) that reached the customer on a date after its estimated delivery date: :deliveryDate > :estimatedDeliveryDate. Dates are compared, not timestamps; a delivery later on the estimated day is on time. Sales without a recorded delivery date are not late. Late delivery is a comparison of two dates, not an order status."""@en .
+
+:OrderItem a owl:Class ;
+    rdfs:label "Order item"@en , "Item do pedido"@pt ;
+    rdfs:comment """One line of an order: one unit of one product sold by one seller, with its price and freight. An order with two units of the same product has two items."""@en .
+
+:Product a owl:Class ;
+    owl:equivalentClass schema:Product ;
+    rdfs:label "Product"@en , "Produto"@pt ;
+    rdfs:comment "A product listed on the marketplace, classified in one product category (a SKOS concept in vocab/categories.ttl)."@en .
+
+:Seller a owl:Class ;
+    rdfs:subClassOf schema:Organization ;
+    rdfs:label "Seller"@en , "Vendedor"@pt ;
+    rdfs:comment "A merchant selling products through the marketplace."@en .
+
+:Payment a owl:Class ;
+    rdfs:label "Payment"@en , "Pagamento"@pt ;
+    rdfs:comment "One payment towards an order (an order can be paid in several payments, e.g. a voucher plus a credit card). Payment values are not revenue."@en .
+
+:Review a owl:Class ;
+    rdfs:subClassOf schema:Review ;
+    rdfs:label "Review"@en , "Avaliação"@pt ;
+    rdfs:comment "A customer's review of an order, with a score from 1 (worst) to 5 (best)."@en .
+
+:Metric a owl:Class ;
+    rdfs:label "Metric"@en ;
+    rdfs:comment """A business metric of the metrics layer (MetricFlow, exported to Apache Ossie in semantic/olist.ossie.yaml). metrics.ttl describes each one: its label, definition, SQL expression, and the concept it measures (:measures)."""@en .
+
+:measures a owl:ObjectProperty ;
+    rdfs:domain :Metric ;
+    rdfs:label "measures"@en ;
+    rdfs:comment "Links a metric to the class of things it counts or sums, e.g. GMV measures :Sale."@en .
+
+:sqlExpression a owl:DatatypeProperty ;
+    rdfs:domain :Metric ; rdfs:range xsd:string ;
+    rdfs:label "SQL expression"@en ;
+    rdfs:comment "The metric's expression as exported to Ossie, over the semantic model's datasets."@en .
+
+# ---------------------------------------------------------------- object properties
+
+:placedBy a owl:ObjectProperty ;
+    rdfs:domain :Order ; rdfs:range :Customer ;
+    rdfs:label "placed by"@en ;
+    rdfs:comment "The customer (person) who placed the order."@en .
+
+:hasItem a owl:ObjectProperty ;
+    rdfs:domain :Order ; rdfs:range :OrderItem ;
+    owl:inverseOf :partOfOrder ;
+    rdfs:label "has item"@en .
+
+:partOfOrder a owl:ObjectProperty ;
+    rdfs:domain :OrderItem ; rdfs:range :Order ;
+    rdfs:label "part of order"@en .
+
+:ofProduct a owl:ObjectProperty ;
+    rdfs:domain :OrderItem ; rdfs:range :Product ;
+    rdfs:label "of product"@en .
+
+:soldBy a owl:ObjectProperty ;
+    rdfs:domain :OrderItem ; rdfs:range :Seller ;
+    rdfs:label "sold by"@en .
+
+:hasPayment a owl:ObjectProperty ;
+    rdfs:domain :Order ; rdfs:range :Payment ;
+    rdfs:label "has payment"@en .
+
+:reviewOf a owl:ObjectProperty ;
+    rdfs:domain :Review ; rdfs:range :Order ;
+    rdfs:label "review of"@en .
+
+:inCategory a owl:ObjectProperty ;
+    rdfs:domain :Product ; rdfs:range skos:Concept ;
+    rdfs:label "in category"@en ;
+    rdfs:comment "The product's category, a concept of the product category scheme (vocab/categories.ttl)."@en .
+
+:locatedIn a owl:ObjectProperty ;
+    rdfs:range skos:Concept ;
+    rdfs:label "located in"@en ;
+    rdfs:comment """The Brazilian state of a customer or seller, a concept of the geography scheme (vocab/geography.ttl). Each state has its macro-region as skos:broader. A customer is located by their most recent order."""@en .
+
+# ---------------------------------------------------------------- datatype properties
+
+:orderId a owl:DatatypeProperty ; rdfs:domain :Order ; rdfs:range xsd:string ; rdfs:label "order id"@en .
+:customerUniqueId a owl:DatatypeProperty ; rdfs:domain :Customer ; rdfs:range xsd:string ;
+    rdfs:label "customer unique id"@en ; rdfs:comment "The person's identifier (source column customer_unique_id)."@en .
+:productId a owl:DatatypeProperty ; rdfs:domain :Product ; rdfs:range xsd:string ; rdfs:label "product id"@en .
+:sellerId a owl:DatatypeProperty ; rdfs:domain :Seller ; rdfs:range xsd:string ; rdfs:label "seller id"@en .
+
+:orderStatus a owl:DatatypeProperty ;
+    rdfs:domain :Order ; rdfs:range xsd:string ;
+    rdfs:label "order status"@en ;
+    rdfs:comment "Lifecycle status of the order. 'delivered' means the order is a Sale."@en .
+
+:purchaseDate a owl:DatatypeProperty ;
+    rdfs:domain :Order ; rdfs:range xsd:date ;
+    rdfs:label "purchase date"@en ;
+    rdfs:comment "Date the order was placed. Revenue and sales are attributed to this date."@en .
+
+:deliveryDate a owl:DatatypeProperty ;
+    rdfs:domain :Order ; rdfs:range xsd:date ;
+    rdfs:label "delivery date"@en ;
+    rdfs:comment "Date the order reached the customer (absent if not delivered)."@en .
+
+:estimatedDeliveryDate a owl:DatatypeProperty ;
+    rdfs:domain :Order ; rdfs:range xsd:date ;
+    rdfs:label "estimated delivery date"@en ;
+    rdfs:comment "Delivery date promised to the customer when the order was placed."@en .
+
+:itemPrice a owl:DatatypeProperty ;
+    rdfs:domain :OrderItem ; rdfs:range xsd:decimal ;
+    rdfs:label "item price"@en ;
+    rdfs:comment "Price of the item in BRL, excluding freight. GMV (revenue) is the sum of item prices of sales."@en .
+
+:freightValue a owl:DatatypeProperty ;
+    rdfs:domain :OrderItem ; rdfs:range xsd:decimal ;
+    rdfs:label "freight value"@en ;
+    rdfs:comment "Freight charged for the item in BRL. Not part of revenue."@en .
+
+:paymentValue a owl:DatatypeProperty ; rdfs:domain :Payment ; rdfs:range xsd:decimal ;
+    rdfs:label "payment value"@en ; rdfs:comment "Amount of the payment in BRL."@en .
+:paymentType a owl:DatatypeProperty ; rdfs:domain :Payment ; rdfs:range xsd:string ;
+    rdfs:label "payment type"@en ; rdfs:comment "credit_card, boleto, voucher, debit_card or not_defined."@en .
+:installments a owl:DatatypeProperty ; rdfs:domain :Payment ; rdfs:range xsd:integer ; rdfs:label "installments"@en .
+
+:reviewScore a owl:DatatypeProperty ;
+    rdfs:domain :Review ; rdfs:range xsd:integer ;
+    rdfs:label "review score"@en ;
+    rdfs:comment "Score from 1 (worst) to 5 (best)."@en .
+
+:deliveredOrderCount a owl:DatatypeProperty ;
+    rdfs:domain :Customer ; rdfs:range xsd:integer ;
+    rdfs:label "delivered order count"@en ;
+    rdfs:comment "Number of sales (delivered orders) of the customer; present only for customers with at least one sale. More than one makes a RepeatCustomer."@en .

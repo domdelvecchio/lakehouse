@@ -74,6 +74,12 @@ check("superset reads gold (lake_bi) - Polaris refuses",
       trino("superset", "SELECT count(*) FROM gold.fct_orders"), "deny")
 check("superset uses lake_analyst catalog - Trino rule refuses",
       trino("superset", "SELECT count(*) FROM lake_analyst.gold.fct_orders"), "deny")
+check("ontop reads gold and semantic (lake_analyst)",
+      trino("ontop", "SELECT count(*) FROM gold.fct_orders, semantic.customer_delivered_orders LIMIT 1"), "allow")
+check("ontop reads bronze (lake_analyst) - Polaris refuses",
+      trino("ontop", "SELECT count(*) FROM bronze.orders"), "deny")
+check("ontop uses lake_engineer catalog - Trino rule refuses",
+      trino("ontop", "SELECT count(*) FROM lake_engineer.gold.fct_orders"), "deny")
 
 print("DuckDB (same Polaris catalog, no Trino involved)")
 check("engineer reads bronze", duck("engineer", "SELECT count(*) FROM lake.bronze.orders"), "allow")

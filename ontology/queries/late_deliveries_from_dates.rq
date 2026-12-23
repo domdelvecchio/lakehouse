@@ -1,0 +1,8 @@
+# Late deliveries worked out from the dates, without the LateDelivery class (must agree).
+# expect: 6534
+PREFIX : <https://lakehouse.lab/olist/ontology#>
+PREFIX skos: <http://www.w3.org/2004/02/skos/core#>
+SELECT (COUNT(?order) AS ?value) WHERE {
+  ?order a :Sale ; :deliveryDate ?delivered ; :estimatedDeliveryDate ?estimated .
+  FILTER (?delivered > ?estimated)
+}

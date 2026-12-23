@@ -1,0 +1,8 @@
+# Revenue: GMV, the item prices of sales (delivered orders).
+# expect: 13221498.11
+PREFIX : <https://lakehouse.lab/olist/ontology#>
+PREFIX skos: <http://www.w3.org/2004/02/skos/core#>
+SELECT (SUM(?price) AS ?value) WHERE {
+  ?order a :Sale ; :hasItem ?item .
+  ?item :itemPrice ?price .
+}

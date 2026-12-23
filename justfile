@@ -5,7 +5,8 @@ dc := "docker compose --env-file compose/versions.env --env-file .env -f compose
 core := dc + " --profile core"
 gov := dc + " --profile core --profile governance"
 sem := dc + " --profile core --profile semantic"
-all := dc + " --profile core --profile governance --profile semantic --profile ingest"
+ont := dc + " --profile core --profile ontology"
+all := dc + " --profile core --profile governance --profile semantic --profile ontology --profile ingest"
 
 default:
     @just --list
@@ -25,6 +26,11 @@ up-gov: init
 # Start the core stack plus Superset (http://localhost:8088)
 up-semantic: init
     {{sem}} up -d --build --wait
+
+# Start the core stack plus Ontop (SPARQL at http://localhost:8081/sparql), through `just ontology`
+up-ontology: init
+    {{core}} up -d --build --wait
+    just ontology
 
 # Stop the stack (all profiles), keep data
 down:
@@ -102,9 +108,31 @@ superset:
 metrics-check:
     {{core}} exec -T tools python scripts/checks/metrics_check.py
 
-# Interactive SQL shells. `just trino` logs in as engineer; `just trino analyst` or `just trino superset` as those users.
+# Phase 5: write the generated ontology files (SKOS vocabularies, metrics.ttl, R2RML, summary.md),
+# then (re)start Ontop with them
+ontology:
+    {{core}} exec -T tools python scripts/ontology/build.py
+    {{ont}} build ontop
+    {{ont}} run --rm --no-deps --user root ontop ontop mapping to-r2rml -i /ontology/mappings/olist.obda -o /ontology/build/olist.r2rml.ttl -t /ontology/olist.ttl -l /ontology/mappings/lenses.json -p /tmp/trino.properties
+    {{core}} exec -T tools python scripts/ontology/r2rml.py
+    {{core}} exec -T tools python scripts/ontology/summary.py
+    {{ont}} up -d --wait --force-recreate ontop
+
+# Phase 5: Turtle files parse; SHACL shapes accept the valid test graph and catch every planted fault (no stack needed)
+shapes-test:
+    {{core}} exec -T tools python scripts/ontology/shapes_test.py
+
+# Phase 5 exit check: shape tests, trap questions in SPARQL, SHACL on one month of data (needs `just up-ontology`)
+ontology-check: shapes-test
+    {{core}} exec -T tools python scripts/ontology/check.py
+
+# Install the Git pre-commit hook: parses the ontology files and runs the shape tests (uv, no stack needed)
+hooks:
+    @Copy-Item -Force scripts/hooks/pre-commit .git/hooks/pre-commit; 'Installed .git/hooks/pre-commit'
+
+# Interactive SQL shells. `just trino` logs in as engineer; `just trino analyst`, `just trino superset` or `just trino ontop` as those users.
 trino user="engineer":
-    @$e = Get-Content .env | ConvertFrom-StringData; $cat = @{ engineer = 'lake_engineer'; analyst = 'lake_analyst'; superset = 'lake_bi' }['{{user}}']; {{core}} exec -e TRINO_PASSWORD=$($e['TRINO_{{uppercase(user)}}_PASSWORD']) trino trino --server https://localhost:8443 --truststore-path /etc/trino/auth/trino.crt --user {{user}} --password --catalog $cat
+    @$e = Get-Content .env | ConvertFrom-StringData; $cat = @{ engineer = 'lake_engineer'; analyst = 'lake_analyst'; superset = 'lake_bi'; ontop = 'lake_analyst' }['{{user}}']; {{core}} exec -e TRINO_PASSWORD=$($e['TRINO_{{uppercase(user)}}_PASSWORD']) trino trino --server https://localhost:8443 --truststore-path /etc/trino/auth/trino.crt --user {{user}} --password --catalog $cat
 
 spark-sql:
     {{core}} exec spark /opt/spark/bin/spark-sql

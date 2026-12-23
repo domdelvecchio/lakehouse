@@ -1,0 +1,5 @@
+# Repeat customers: people with more than one sale.
+# expect: 2801
+PREFIX : <https://lakehouse.lab/olist/ontology#>
+PREFIX skos: <http://www.w3.org/2004/02/skos/core#>
+SELECT (COUNT(?customer) AS ?value) WHERE { ?customer a :RepeatCustomer . }

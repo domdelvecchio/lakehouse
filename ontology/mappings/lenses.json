@@ -1,0 +1,69 @@
+{
+  "relations": [
+    {
+      "name": ["lenses", "fct_orders"],
+      "baseRelation": ["gold", "fct_orders"],
+      "type": "BasicLens",
+      "uniqueConstraints": { "added": [ { "name": "pk_fct_orders", "determinants": ["order_id"], "isPrimaryKey": true } ] },
+      "foreignKeys": { "added": [
+        { "name": "fk_orders_customer", "from": ["customer_unique_id"], "to": { "relation": ["lenses", "dim_customer"], "columns": ["customer_unique_id"] } }
+      ] }
+    },
+    {
+      "name": ["lenses", "fct_order_items"],
+      "baseRelation": ["gold", "fct_order_items"],
+      "type": "BasicLens",
+      "uniqueConstraints": { "added": [ { "name": "pk_fct_order_items", "determinants": ["order_id", "order_item_id"], "isPrimaryKey": true } ] },
+      "foreignKeys": { "added": [
+        { "name": "fk_items_order", "from": ["order_id"], "to": { "relation": ["lenses", "fct_orders"], "columns": ["order_id"] } },
+        { "name": "fk_items_product", "from": ["product_id"], "to": { "relation": ["lenses", "dim_product"], "columns": ["product_id"] } },
+        { "name": "fk_items_seller", "from": ["seller_id"], "to": { "relation": ["lenses", "dim_seller"], "columns": ["seller_id"] } }
+      ] }
+    },
+    {
+      "name": ["lenses", "fct_payments"],
+      "baseRelation": ["gold", "fct_payments"],
+      "type": "BasicLens",
+      "uniqueConstraints": { "added": [ { "name": "pk_fct_payments", "determinants": ["order_id", "payment_sequential"], "isPrimaryKey": true } ] },
+      "foreignKeys": { "added": [
+        { "name": "fk_payments_order", "from": ["order_id"], "to": { "relation": ["lenses", "fct_orders"], "columns": ["order_id"] } }
+      ] }
+    },
+    {
+      "name": ["lenses", "fct_order_reviews"],
+      "baseRelation": ["gold", "fct_order_reviews"],
+      "type": "BasicLens",
+      "uniqueConstraints": { "added": [ { "name": "pk_fct_order_reviews", "determinants": ["review_id", "order_id"], "isPrimaryKey": true } ] },
+      "foreignKeys": { "added": [
+        { "name": "fk_reviews_order", "from": ["order_id"], "to": { "relation": ["lenses", "fct_orders"], "columns": ["order_id"] } }
+      ] }
+    },
+    {
+      "name": ["lenses", "dim_customer"],
+      "baseRelation": ["gold", "dim_customer"],
+      "type": "BasicLens",
+      "uniqueConstraints": { "added": [ { "name": "pk_dim_customer", "determinants": ["customer_unique_id"], "isPrimaryKey": true } ] }
+    },
+    {
+      "name": ["lenses", "dim_product"],
+      "baseRelation": ["gold", "dim_product"],
+      "type": "BasicLens",
+      "uniqueConstraints": { "added": [ { "name": "pk_dim_product", "determinants": ["product_id"], "isPrimaryKey": true } ] }
+    },
+    {
+      "name": ["lenses", "dim_seller"],
+      "baseRelation": ["gold", "dim_seller"],
+      "type": "BasicLens",
+      "uniqueConstraints": { "added": [ { "name": "pk_dim_seller", "determinants": ["seller_id"], "isPrimaryKey": true } ] }
+    },
+    {
+      "name": ["lenses", "customer_delivered_orders"],
+      "baseRelation": ["semantic", "customer_delivered_orders"],
+      "type": "BasicLens",
+      "uniqueConstraints": { "added": [ { "name": "pk_customer_delivered_orders", "determinants": ["customer_unique_id"], "isPrimaryKey": true } ] },
+      "foreignKeys": { "added": [
+        { "name": "fk_cdo_customer", "from": ["customer_unique_id"], "to": { "relation": ["lenses", "dim_customer"], "columns": ["customer_unique_id"] } }
+      ] }
+    }
+  ]
+}

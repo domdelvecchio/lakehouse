@@ -1,0 +1,75 @@
+@prefix :     <https://lakehouse.lab/olist/ontology#> .
+@prefix sh:   <http://www.w3.org/ns/shacl#> .
+@prefix rdfs: <http://www.w3.org/2000/01/rdf-schema#> .
+@prefix xsd:  <http://www.w3.org/2001/XMLSchema#> .
+@prefix skos: <http://www.w3.org/2004/02/skos/core#> .
+@prefix cat:  <https://lakehouse.lab/olist/vocab/category/> .
+@prefix geo:  <https://lakehouse.lab/olist/vocab/geo/> .
+
+# Rules the data must follow, checked on the graph Ontop materialises from gold
+# (just ontology-check). Violations fail the check; warnings are known data issues.
+
+:SaleShape a sh:NodeShape ;
+    sh:targetClass :Sale ;
+    rdfs:comment "Every sale has exactly one customer, a purchase date and an estimated delivery date."@en ;
+    sh:property [ sh:path :placedBy ; sh:minCount 1 ; sh:maxCount 1 ; sh:class :Customer ] ;
+    sh:property [ sh:path :purchaseDate ; sh:minCount 1 ; sh:maxCount 1 ; sh:datatype xsd:date ] ;
+    sh:property [ sh:path :estimatedDeliveryDate ; sh:minCount 1 ; sh:maxCount 1 ; sh:datatype xsd:date ] .
+
+:SaleDeliveryDateShape a sh:NodeShape ;
+    sh:targetClass :Sale ;
+    sh:severity sh:Warning ;
+    rdfs:comment "A sale should have a delivery date. 8 delivered orders in the source do not."@en ;
+    sh:property [ sh:path :deliveryDate ; sh:minCount 1 ; sh:maxCount 1 ; sh:datatype xsd:date ;
+                  sh:severity sh:Warning ] .
+
+:LateDeliveryShape a sh:NodeShape ;
+    sh:targetClass :LateDelivery ;
+    rdfs:comment "A late delivery is a sale delivered on a date after its estimated delivery date."@en ;
+    sh:class :Sale ;
+    sh:property [ sh:path :deliveryDate ; sh:minCount 1 ] ;
+    # "estimated delivery date < delivery date", i.e. delivered after the estimated date
+    sh:property [ sh:path :estimatedDeliveryDate ; sh:minCount 1 ; sh:lessThan :deliveryDate ] .
+
+:RepeatCustomerShape a sh:NodeShape ;
+    sh:targetClass :RepeatCustomer ;
+    rdfs:comment "A repeat customer is a customer with more than one sale."@en ;
+    sh:class :Customer ;
+    sh:property [ sh:path :deliveredOrderCount ; sh:minCount 1 ; sh:maxCount 1 ; sh:minInclusive 2 ] .
+
+:OrderItemShape a sh:NodeShape ;
+    sh:targetClass :OrderItem ;
+    rdfs:comment "Every order item belongs to one order, is one product from one seller, and has non-negative price and freight."@en ;
+    sh:property [ sh:path :partOfOrder ; sh:minCount 1 ; sh:maxCount 1 ; sh:class :Order ] ;
+    sh:property [ sh:path :ofProduct ; sh:minCount 1 ; sh:maxCount 1 ; sh:class :Product ] ;
+    sh:property [ sh:path :soldBy ; sh:minCount 1 ; sh:maxCount 1 ; sh:class :Seller ] ;
+    sh:property [ sh:path :itemPrice ; sh:minCount 1 ; sh:maxCount 1 ; sh:datatype xsd:decimal ; sh:minExclusive 0 ] ;
+    sh:property [ sh:path :freightValue ; sh:minCount 1 ; sh:maxCount 1 ; sh:datatype xsd:decimal ; sh:minInclusive 0 ] .
+
+:PaymentShape a sh:NodeShape ;
+    sh:targetClass :Payment ;
+    rdfs:comment "Payments are not negative and have a known payment type."@en ;
+    sh:property [ sh:path :paymentValue ; sh:minCount 1 ; sh:maxCount 1 ; sh:datatype xsd:decimal ; sh:minInclusive 0 ] ;
+    sh:property [ sh:path :paymentType ; sh:minCount 1 ; sh:maxCount 1 ;
+                  sh:in ( "credit_card" "boleto" "voucher" "debit_card" "not_defined" ) ] .
+
+:ReviewShape a sh:NodeShape ;
+    sh:targetClass :Review ;
+    rdfs:comment "Every review is of one order, with a score from 1 to 5."@en ;
+    sh:property [ sh:path :reviewOf ; sh:minCount 1 ; sh:maxCount 1 ; sh:class :Order ] ;
+    sh:property [ sh:path :reviewScore ; sh:minCount 1 ; sh:maxCount 1 ; sh:datatype xsd:integer ;
+                  sh:minInclusive 1 ; sh:maxInclusive 5 ] .
+
+:ProductCategoryShape a sh:NodeShape ;
+    sh:targetObjectsOf :inCategory ;
+    rdfs:comment "Every product category used is a concept of the product category scheme, with an English label."@en ;
+    sh:class skos:Concept ;
+    sh:property [ sh:path skos:inScheme ; sh:hasValue cat:scheme ] ;
+    sh:property [ sh:path skos:prefLabel ; sh:languageIn ( "en" "pt" ) ; sh:minCount 2 ] .
+
+:StateShape a sh:NodeShape ;
+    sh:targetObjectsOf :locatedIn ;
+    rdfs:comment "Every place a customer or seller is located in is a state of the geography scheme, in exactly one region."@en ;
+    sh:class skos:Concept ;
+    sh:property [ sh:path skos:inScheme ; sh:hasValue geo:scheme ] ;
+    sh:property [ sh:path skos:broader ; sh:minCount 1 ; sh:maxCount 1 ] .

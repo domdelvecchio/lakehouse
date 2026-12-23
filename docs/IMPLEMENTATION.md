@@ -1,12 +1,12 @@
 # Implementation notes
 
-Companion to [PLAN.md](PLAN.md). PLAN.md says what the lab is for; this file records how it is built and the decisions taken along the way. Phases 1 to 4 are built; phases 5 to 8 are planned in detail when we reach them.
+Companion to [PLAN.md](PLAN.md). PLAN.md says what the lab is for; this file records how it is built and the decisions taken along the way. Phases 1 to 5 are built; phases 6 to 8 are planned in detail when we reach them.
 
 ## Decisions
 
 | Topic | Decision | Why |
 | --- | --- | --- |
-| Repository | This folder is the root; local Git only, no remote for now | Nothing needs CI yet. Adding a remote later is one command |
+| Repository | This folder is the root; local Git only, no remote for now. Revisit at phase 7 | Every check needs the running stack, so hosted CI would add little. Databricks Git folders (phase 7) clone from a Git provider, which is when a remote starts to matter |
 | Task runner | [`just`](https://just.systems) (installed with `uv tool install rust-just`), recipes in PowerShell | Works on Windows without `make` or a POSIX shell on the PATH |
 | Python on the host | Not required. Spark, Trino, DuckDB and checks run in containers; `uv` for anything on the host | Keeps the host clean |
 | Versions | All pinned in [compose/versions.env](../compose/versions.env) | One place to upgrade |
@@ -21,6 +21,10 @@ Companion to [PLAN.md](PLAN.md). PLAN.md says what the lab is for; this file rec
 | Metrics layer (phase 4) | MetricFlow semantic models and metrics in the dbt project. Helper models in a `semantic` namespace, not in gold. Only simple, ratio and derived metrics | Definitions live in one place. The metric types are the ones the Ossie export carries without loss |
 | BI access (phase 4) | Superset reads only `metrics` tables, which are generated from MetricFlow SQL, through a `bi` principal that may read nothing else | Superset 6.1 cannot query MetricFlow (planned for 7.0). Generated tables keep the definitions in MetricFlow, and the BI tool cannot fall back to gold and re-derive them |
 | Ossie export (phase 4) | `semantic/olist.ossie.yaml`, converted from MetricFlow's manifest by `just semantic` and committed | A versioned, vendor-neutral copy of the semantic model for the ontology and AI phases; Git shows how it changes |
+| Ontology access (phase 5) | Ontop queries Trino as a read-only user `ontop` on `lake_analyst`: gold and `semantic`, not bronze | Same pattern as Superset; nothing new in Polaris |
+| Definitions in the ontology (phase 5) | OWL 2 QL cannot say "after" or "more than one", so the mapping's SQL decides who is a `:Sale`, `:LateDelivery` or `:RepeatCustomer`, restating MetricFlow's rules; `rdfs:comment` states them in words. `ontology-check` compares SPARQL with the same reference values as `metrics-check`, so a drift fails. `metrics.ttl` is generated from the Ossie file | Two restatements of a rule, guarded by one set of reference values, instead of one layer reading the other |
+| SHACL checks (phase 5) | No CI service: a Git pre-commit hook (`just hooks`) parses the files and runs the shape tests; `just ontology-check` validates real data | Fast checks where they cannot be forgotten, data checks with the stack |
+| SHACL data (phase 5) | One purchase month (default 2017-11), fetched from Ontop with SPARQL CONSTRUCT, not the full graph | The full graph is 3.2 million triples, about 8 GB in pySHACL (measured on a 10% slice: 800 MB) |
 
 ## Phase 1: foundations
 
@@ -135,6 +139,7 @@ Commands: `just access-check`, `just up-gov` (core plus OpenMetadata), `just cat
 | Trino `analyst` | password in `.env` | Catalog `lake_analyst`, read only |
 | Trino `openmetadata` | password in `.env` | Catalog `lake_engineer`, read only (metadata ingestion) |
 | Trino `superset` (phase 4) | password in `.env` | Catalog `lake_bi`, read only. Used by Superset |
+| Trino `ontop` (phase 5) | password in `.env` | Catalog `lake_analyst`, read only. Used by Ontop |
 
 Data access is decided once, in Polaris. Trino has only one rule of its own ([compose/trino/etc/rules.json](../compose/trino/etc/rules.json)): which Trino user may use which Trino catalog. Each Trino catalog logs in to Polaris as one principal, so the analyst's limits hold in Trino, in DuckDB and in any other engine. They also hold at the storage level: Polaris vends the analyst read-only credentials scoped to one table.
 
@@ -146,7 +151,7 @@ Data access is decided once, in Polaris. Trino has only one rule of its own ([co
 
 ### Exit check
 
-`just access-check` (12 checks plus a storage check at the end of phase 3; 18 since phase 4 added the `superset` and `bi` checks), all passing:
+`just access-check` (12 checks plus a storage check at the end of phase 3; 18 since phase 4 added the `superset` and `bi` checks; 21 since phase 5 added `ontop`), all passing:
 
 - Trino: engineer reads bronze; analyst reads silver and gold; analyst is refused on bronze (by Polaris: `not authorized for op LOAD_TABLE_WITH_READ_DELEGATION`), cannot list bronze tables, cannot create tables, cannot use `lake_engineer` (Trino rule); a wrong password is refused.
 - DuckDB, with no Trino involved: engineer reads bronze; analyst reads gold, is refused on bronze and cannot create a table.
@@ -248,7 +253,90 @@ A clean `just nuke`, `up-gov`, `up-semantic`, `smoke`, `pipeline`, `semantic`, `
 - The Superset 6.1.0 image runs Python 3.10, and the Trino client 0.341.0 needs 3.11. Superset gets 0.340.0 (`SUPERSET_TRINO_PY_VERSION`).
 - Superset's dataset update requires every metric it already has, including its default `COUNT(*)`, to be sent back with its expression.
 
+## Phase 5: ontology
+
+Commands:
+- `just up-ontology`: core plus Ontop. SPARQL is at http://localhost:8081/sparql, with Ontop's query page at http://localhost:8081.
+- `just ontology`: writes the generated files and restarts Ontop.
+- `just ontology-check`, `just shapes-test`, `just hooks`, `just trino ontop`.
+
+### Files ([ontology/](../ontology/))
+
+| File | What it is | Written by |
+| --- | --- | --- |
+| [olist.ttl](../ontology/olist.ttl) | OWL 2 QL, as described below | hand |
+| [vocab/categories.ttl](../ontology/vocab/categories.ttl) | SKOS scheme of 73 product categories, with English and Portuguese labels and the source name as `skos:notation` | `just ontology`, from `silver.product_categories` |
+| [vocab/geography.ttl](../ontology/vocab/geography.ttl) | SKOS scheme of 5 regions with the 27 states as narrower concepts | `just ontology`, from `gold.dim_geography` |
+| [metrics.ttl](../ontology/metrics.ttl) | One `:Metric` for each of the 16 metrics: label, definition, SQL expression and `:measures` (e.g. GMV measures `:Sale`) | `just ontology`, from the Ossie file |
+| [mappings/olist.obda](../ontology/mappings/olist.obda) | Ontop mapping onto gold and `semantic` | hand |
+| [mappings/lenses.json](../ontology/mappings/lenses.json) | Primary and foreign keys of the tables, which Trino does not report | hand |
+| [mappings/olist.r2rml.ttl](../ontology/mappings/olist.r2rml.ttl) | W3C R2RML form of the mapping, with lens names replaced by the real tables | `just ontology` |
+| [shapes/olist-shapes.ttl](../ontology/shapes/olist-shapes.ttl) | 9 SHACL shapes, with test graphs in `shapes/tests/` | hand |
+| [queries/](../ontology/queries/) | The trap questions in SPARQL, each with its expected value | hand |
+| [summary.md](../ontology/summary.md) | The ontology as text for the AI model (condition C, phase 6) | `just ontology` |
+
+What `olist.ttl` contains:
+- **11 classes:**
+  - `:Customer` (a person) and its subclass `:RepeatCustomer`.
+  - `:Order`, its subclass `:Sale`, and `:LateDelivery`, a subclass of `:Sale`.
+  - `:OrderItem`, `:Product`, `:Seller`, `:Payment`, `:Review` and `:Metric`.
+- **Properties:** 10 relationships and 16 attributes.
+- **Alignment with schema.org:** `:Order` and `:Product` are equivalent to schema.org's classes. `:Customer`, `:Seller` and `:Review` are subclasses of `schema:Person`, `schema:Organization` and `schema:Review`.
+- **Business definitions:** each one is in an `rdfs:comment` written for a reader, AI or human.
+
+The fixed facts (the SKOS files and `metrics.ttl`) are merged into `build/facts.ttl`, which is not in Git, and Ontop loads them. A query can therefore join live data to the vocabularies. For example, "repeat customers in the South" combines the customer mapping with `skos:broader` from the geography file.
+
+### How the definitions are applied
+
+- `:Customer` IRIs are built from `customer_unique_id`. `customer_id` is not mapped at all.
+- Membership of three classes is decided by the mapping's SQL, because OWL 2 QL cannot express it:
+  - `:Sale`: `order_status = 'delivered'`.
+  - `:LateDelivery`: delivered, and `date(delivered) > date(estimated)`.
+  - `:RepeatCustomer`: more than one delivered order, read from `semantic.customer_delivered_orders`, the table MetricFlow uses.
+- The definitions also exist as plain data (`:deliveryDate`, `:estimatedDeliveryDate`, `:deliveredOrderCount`). One query works out late deliveries from the dates alone and must give the same count.
+
+### Exit check
+
+`just ontology-check`: 3 shape tests plus 9 checks, all passing.
+
+**Shape tests** (no stack needed):
+- Every Turtle file parses.
+- `shapes/tests/valid.ttl` conforms.
+- `shapes/tests/invalid.ttl` has one fault per shape, and all 9 must be reported.
+
+**SPARQL on Ontop:** 7 queries, each answered in under a second.
+
+| Query | Value |
+| --- | --- |
+| GMV | 13,221,498.11 |
+| Sales | 96,478 |
+| Late deliveries, by the class | 6,534 |
+| Late deliveries, from the dates | 6,534 |
+| Customers | 96,096 |
+| Repeat customers | 2,801 |
+| Repeat customers in the South (PLAN.md's example) | 391 |
+
+**SHACL** on November 2017, the busiest month:
+- The sample is the month's orders and everything they reach, about 258,000 triples. Fetching takes about 16 seconds and validating 5.
+- No violations.
+- One warning: the month's single sale without a delivery date. The expected count comes from a SPARQL count over the same month.
+- Another month can be checked with `--month YYYY-MM`.
+
+`just access-check` adds these checks for `ontop`:
+- It reads gold and `semantic`.
+- Polaris refuses it on bronze.
+- Trino's rule refuses it on `lake_engineer`.
+
+### Findings
+
+- **SHACL found a mapping bug on its first run.** Ontop drops `CAST(x AS DATE)` from a mapping's select list when it builds values. It kept the cast in filters, so every count was right. The result was dates such as `2017-12-02 00:22:41.000000` typed as `xsd:date`, which is invalid RDF; SHACL reported 7,289 of them in one month. The mapping now uses Trino's `date(x)`, and `invalid.ttl` keeps a case of this fault.
+- Ontop needs a default schema in the JDBC URL (`/lake_analyst/gold`), even when every table is named through a lens.
+- The `.obda` mapping format does not accept `#` comments.
+- Docker's `ADD` created the driver folder in the Ontop image with mode 700 for root, while the image runs as the user `ontop`. The Dockerfile now sets the mode.
+- The Trino JDBC driver 484 is compiled for Java 11 (class version 55), so it runs on the Ontop image's JDK 11.
+- `ontop materialize` writes the full graph (3.2 million triples, 568 MB) in 72 seconds. That size is why SHACL runs on one month.
+- Trino reads `rules.json` only at start, so a new Trino user needs a Trino restart. A fresh `just up` handles this.
+
 ## Open items for later phases
 
-- Phase 5: the ontology can import the semantic model from `semantic/olist.ossie.yaml`.
 - Phase 6: which model runs first. Questions: written by the project owner then (see AI experiment approach).

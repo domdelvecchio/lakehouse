@@ -1,0 +1,36 @@
+# A small graph that follows every shape. Must conform (scripts/ontology/shapes_test.py).
+@prefix :     <https://lakehouse.lab/olist/ontology#> .
+@prefix cust: <https://lakehouse.lab/olist/data/customer/> .
+@prefix ord:  <https://lakehouse.lab/olist/data/order/> .
+@prefix item: <https://lakehouse.lab/olist/data/order-item/> .
+@prefix pay:  <https://lakehouse.lab/olist/data/payment/> .
+@prefix rev:  <https://lakehouse.lab/olist/data/review/> .
+@prefix prod: <https://lakehouse.lab/olist/data/product/> .
+@prefix sel:  <https://lakehouse.lab/olist/data/seller/> .
+@prefix cat:  <https://lakehouse.lab/olist/vocab/category/> .
+@prefix geo:  <https://lakehouse.lab/olist/vocab/geo/> .
+@prefix region: <https://lakehouse.lab/olist/vocab/geo/region/> .
+@prefix state: <https://lakehouse.lab/olist/vocab/geo/state/> .
+@prefix skos: <http://www.w3.org/2004/02/skos/core#> .
+@prefix xsd:  <http://www.w3.org/2001/XMLSchema#> .
+
+region:Sul a skos:Concept ; skos:inScheme geo:scheme ; skos:prefLabel "Sul"@pt , "South"@en .
+state:PR a skos:Concept ; skos:inScheme geo:scheme ; skos:prefLabel "Paraná"@pt ; skos:broader region:Sul .
+cat:moveis_decoracao a skos:Concept ; skos:inScheme cat:scheme ;
+    skos:prefLabel "furniture decor"@en , "moveis decoracao"@pt .
+
+cust:c1 a :Customer , :RepeatCustomer ; :locatedIn state:PR ; :deliveredOrderCount 2 .
+sel:s1 a :Seller ; :locatedIn state:PR .
+prod:p1 a :Product ; :inCategory cat:moveis_decoracao .
+
+ord:o1 a :Order , :Sale , :LateDelivery ; :placedBy cust:c1 ;
+    :purchaseDate "2017-11-24"^^xsd:date ; :estimatedDeliveryDate "2017-12-10"^^xsd:date ;
+    :deliveryDate "2017-12-11"^^xsd:date .
+ord:o2 a :Order , :Sale ; :placedBy cust:c1 ;
+    :purchaseDate "2017-11-25"^^xsd:date ; :estimatedDeliveryDate "2017-12-10"^^xsd:date ;
+    :deliveryDate "2017-12-10"^^xsd:date .
+
+item:o1-1 a :OrderItem ; :partOfOrder ord:o1 ; :ofProduct prod:p1 ; :soldBy sel:s1 ;
+    :itemPrice 99.90 ; :freightValue 0.00 .
+pay:o1-1 a :Payment ; :paymentValue 99.90 ; :paymentType "credit_card" .
+rev:r1-o1 a :Review ; :reviewOf ord:o1 ; :reviewScore 5 .

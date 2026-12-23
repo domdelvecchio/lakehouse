@@ -1,0 +1,5 @@
+# Late deliveries: sales delivered on a date after the estimated delivery date.
+# expect: 6534
+PREFIX : <https://lakehouse.lab/olist/ontology#>
+PREFIX skos: <http://www.w3.org/2004/02/skos/core#>
+SELECT (COUNT(?order) AS ?value) WHERE { ?order a :LateDelivery . }
