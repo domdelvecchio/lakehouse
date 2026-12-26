@@ -339,6 +339,7 @@ The fixed facts (the SKOS files and `metrics.ttl`) are merged into `build/facts.
 - The Trino JDBC driver 484 is compiled for Java 11 (class version 55), so it runs on the Ontop image's JDK 11.
 - `ontop materialize` writes the full graph (3.2 million triples, 568 MB) in 72 seconds. That size is why SHACL runs on one month.
 - Trino reads `rules.json` only at start, so a new Trino user needs a Trino restart. A fresh `just up` handles this.
+- `ontop mapping to-r2rml` names the triples maps of a split mapping (`payments` has two subjects) `payments-<random UUID>`, and writes statements in a different order each run. [r2rml.py](../scripts/ontology/r2rml.py) renames these maps `payments-1` and `payments-2`, numbered by content, and writes the graph in canonical form. Re-running `just ontology` now leaves the file unchanged. Found and fixed in phase 6.
 
 ## Phase 6: AI experiment
 
