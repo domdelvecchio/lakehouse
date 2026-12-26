@@ -562,7 +562,7 @@ Result: 39 tables with descriptions from dbt, and lineage from every gold table 
 
 ![OpenMetadata: gold schema](report/img/om-gold-schema.png)
 
-**A gold table:** `fct_orders`, 18 columns. The table description and the warning on `customer_id` come from dbt:
+**A gold table:** `fct_orders`, 18 columns. The table and column descriptions come from dbt:
 
 ![OpenMetadata: fct_orders](report/img/om-fct-orders.png)
 
@@ -578,7 +578,7 @@ Result: 39 tables with descriptions from dbt, and lineage from every gold table 
 
 ![OpenMetadata: metrics schema](report/img/om-metrics-schema.png)
 
-Most gold columns have no description yet: dbt documents the tables and only the column most likely to mislead (`customer_id`). This does not affect the experiment, where condition A sees names and types only.
+Every gold column has a description, written in dbt ([dbt/models/gold/schema.yml](../dbt/models/gold/schema.yml)). The descriptions say what a column holds and point to the metrics layer for business definitions. They are published to dbt docs and OpenMetadata only, not written into the tables, so Trino does not show them and they cannot reach the AI experiment's condition A, which is meant to see names and types alone.
 
 ---
 

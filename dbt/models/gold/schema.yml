@@ -1,33 +1,90 @@
 version: 2
 
+# Column descriptions are for people: dbt docs and OpenMetadata (`just catalog`). They are not
+# written into the Iceberg tables (no persist_docs), so Trino and the AI experiment do not see
+# them. They state what a column holds; business definitions (revenue, late delivery, repeat
+# customer) live in the metrics layer and the ontology, and are only pointed to here.
+
 models:
   - name: dim_geography
     description: Brazilian states and the macro-region each belongs to.
     columns:
       - name: state_code
+        description: "Two-letter state code, e.g. SP."
         data_tests: [unique, not_null]
+      - name: state_name
+        description: "State name in Portuguese, e.g. São Paulo."
+      - name: region_name
+        description: "Macro-region in Portuguese: Sudeste, Sul, Nordeste, Centro-Oeste or Norte (Southeast, South, Northeast, Central-West, North)."
 
   - name: dim_customer
     description: One row per person (customer_unique_id), located by their most recent order.
     columns:
       - name: customer_unique_id
+        description: "The person. Olist issues a new customer_id for every order; this identifier stays the same across a person's orders. Count customers with this column."
         data_tests: [unique, not_null]
+      - name: zip_code_prefix
+        description: "First five digits of the zip code on the person's most recent order. Text, with leading zeros."
+      - name: city
+        description: "City on the person's most recent order, as written in the source (lower case, no accents)."
+      - name: state_code
+        description: "State on the person's most recent order. A person who moved has other states on older orders (see fct_orders.customer_state_code)."
       - name: region_name
+        description: "Macro-region of state_code, in Portuguese (Sudeste, Sul, Nordeste, Centro-Oeste, Norte)."
         data_tests: [not_null]
+      - name: latitude
+        description: "Average latitude of the zip code prefix; null when the prefix is not in the geolocation data."
+      - name: longitude
+        description: "Average longitude of the zip code prefix; null when the prefix is not in the geolocation data."
+      - name: first_purchased_at
+        description: "Purchase time of the person's first order, of any status."
+      - name: last_purchased_at
+        description: "Purchase time of the person's most recent order, of any status."
 
   - name: dim_seller
     description: One row per seller.
     columns:
       - name: seller_id
+        description: "The seller."
         data_tests: [unique, not_null]
+      - name: zip_code_prefix
+        description: "First five digits of the seller's zip code. Text, with leading zeros."
+      - name: city
+        description: "Seller's city, as written in the source."
+      - name: state_code
+        description: "Seller's state, two-letter code."
       - name: region_name
+        description: "Macro-region of state_code, in Portuguese."
         data_tests: [not_null]
+      - name: latitude
+        description: "Average latitude of the zip code prefix; null when the prefix is not in the geolocation data."
+      - name: longitude
+        description: "Average longitude of the zip code prefix; null when the prefix is not in the geolocation data."
 
   - name: dim_product
     description: One row per product, with Portuguese and English category names.
     columns:
       - name: product_id
+        description: "The product."
         data_tests: [unique, not_null]
+      - name: category_name_pt
+        description: "Product category as named in the source, in Portuguese (e.g. beleza_saude). Null for 610 products without a category."
+      - name: category_name_en
+        description: "Product category in English (e.g. health_beauty). Null when the product has no category."
+      - name: name_length
+        description: "Number of characters in the product name on the listing."
+      - name: description_length
+        description: "Number of characters in the product description on the listing."
+      - name: photos_qty
+        description: "Number of photos on the listing."
+      - name: weight_g
+        description: "Package weight in grams."
+      - name: length_cm
+        description: "Package length in centimetres."
+      - name: height_cm
+        description: "Package height in centimetres."
+      - name: width_cm
+        description: "Package width in centimetres."
 
   - name: fct_orders
     description: One row per order, every status, with item, freight and payment amounts kept separate.
@@ -40,42 +97,125 @@ models:
             description: Delivered orders should have a delivery date (8 in the source do not).
     columns:
       - name: order_id
+        description: "The order."
         data_tests: [unique, not_null]
       - name: customer_id
-        description: Per-order customer identifier. Use customer_unique_id for the person.
+        description: "Per-order customer identifier. Use customer_unique_id for the person."
       - name: customer_unique_id
+        description: "The person who placed the order (see dim_customer)."
         data_tests:
           - not_null
           - relationships: { arguments: { to: "ref('dim_customer')", field: customer_unique_id } }
+      - name: order_status
+        description: "Lifecycle status: delivered, shipped, canceled, unavailable, invoiced, processing, created or approved. Only delivered orders count as sales (metrics layer)."
+      - name: purchased_at
+        description: "When the order was placed."
+      - name: purchase_date
+        description: "Date of purchased_at. Orders, and their amounts, are attributed to this date."
+      - name: approved_at
+        description: "When the payment was approved; null if never approved."
+      - name: delivered_to_carrier_at
+        description: "When the seller handed the order to the logistics partner; null if not yet."
+      - name: delivered_to_customer_at
+        description: "When the order reached the customer; null if not delivered (and for 8 delivered orders, a source gap)."
+      - name: estimated_delivery_at
+        description: "Delivery date promised to the customer when the order was placed (the time part is always midnight). Late delivery is defined in the metrics layer by comparing dates."
       - name: customer_state_code
+        description: "State of the address on this order. Can differ from dim_customer.state_code, which is the person's state on their most recent order."
         data_tests:
           - relationships: { arguments: { to: "ref('dim_geography')", field: state_code } }
+      - name: items_count
+        description: "Number of item lines in the order; 0 for 775 orders without items."
+      - name: item_price_total
+        description: "Sum of the item prices of the order, excluding freight. Revenue (GMV) is defined in the metrics layer: item prices of delivered orders."
+      - name: freight_total
+        description: "Sum of the freight charged on the order's items."
+      - name: payments_count
+        description: "Number of payments towards the order (a voucher plus a card is two)."
+      - name: payment_total
+        description: "Sum of the order's payments. Includes freight and instalment interest, so it differs from item_price_total + freight_total for some orders."
+      - name: reviews_count
+        description: "Number of reviews of the order (547 orders have more than one)."
+      - name: review_score_avg
+        description: "Average review score of the order, 1 to 5; null if not reviewed."
 
   - name: fct_order_items
     description: One row per order item line.
     data_tests:
       - row_count_equals: { arguments: { compare_to: "ref('order_items')" } }
     columns:
+      - name: order_id
+        description: "The order the item belongs to."
+      - name: order_item_id
+        description: "Line number within the order, from 1. Two units of the same product are two lines."
       - name: product_id
+        description: "The product sold (see dim_product)."
         data_tests:
           - relationships: { arguments: { to: "ref('dim_product')", field: product_id } }
       - name: seller_id
+        description: "The seller of this item (see dim_seller). One order can have items from several sellers."
         data_tests:
           - relationships: { arguments: { to: "ref('dim_seller')", field: seller_id } }
+      - name: customer_unique_id
+        description: "The person who placed the order, copied from fct_orders to save a join."
+      - name: order_status
+        description: "Status of the order, copied from fct_orders."
+      - name: purchased_at
+        description: "When the order was placed, copied from fct_orders."
+      - name: purchase_date
+        description: "Date the order was placed, copied from fct_orders."
+      - name: shipping_limit_at
+        description: "Deadline for the seller to hand the item to the logistics partner."
+      - name: item_price
+        description: "Price of the item, excluding freight, in BRL."
+      - name: freight_value
+        description: "Freight charged for the item, in BRL. When an order has several items, the order's freight is split across them."
 
   - name: fct_payments
     description: One row per payment.
     data_tests:
       - row_count_equals: { arguments: { compare_to: "ref('order_payments')" } }
+    columns:
+      - name: order_id
+        description: "The order paid for."
+      - name: payment_sequential
+        description: "Number of this payment within the order, from 1."
+      - name: payment_type
+        description: "credit_card, boleto (bank slip), voucher, debit_card or not_defined."
+      - name: installments
+        description: "Number of instalments the customer chose; above 1 only for credit cards."
+      - name: payment_value
+        description: "Amount of this payment, in BRL."
+      - name: order_status
+        description: "Status of the order, copied from fct_orders."
+      - name: purchase_date
+        description: "Date the order was placed, copied from fct_orders."
 
   - name: fct_order_reviews
     description: One row per (review_id, order_id).
     data_tests:
       - row_count_equals: { arguments: { compare_to: "ref('order_reviews')" } }
     columns:
+      - name: review_id
+        description: "The review. Not unique on its own: 814 reviews cover several orders."
+      - name: order_id
+        description: "The order reviewed."
       - name: review_score
+        description: "Score from 1 (worst) to 5 (best)."
         data_tests:
           - accepted_values: { arguments: { values: [1, 2, 3, 4, 5], quote: false } }
+      - name: comment_title
+        description: "Title of the customer's comment, in Portuguese; usually empty."
+      - name: comment_message
+        description: "Text of the customer's comment, in Portuguese; empty for most reviews."
+      - name: created_at
+        description: "When the satisfaction survey was sent to the customer."
+      - name: answered_at
+        description: "When the customer answered the survey."
+      - name: order_status
+        description: "Status of the order, copied from fct_orders."
+      - name: purchase_date
+        description: "Date the order was placed, copied from fct_orders."
 
   - name: fct_daily_sales
     description: One row per purchase date; amounts for all orders and for delivered orders only.
@@ -85,4 +225,27 @@ models:
             expression: "orders_placed >= orders_delivered + orders_canceled"
     columns:
       - name: purchase_date
+        description: "Date the orders were placed."
         data_tests: [unique, not_null]
+      - name: orders_placed
+        description: "Orders placed on the date, of any status."
+      - name: orders_delivered
+        description: "Of those, orders with status delivered."
+      - name: orders_canceled
+        description: "Of those, orders with status canceled."
+      - name: items_count
+        description: "Item lines of all orders placed on the date."
+      - name: item_price_total
+        description: "Item prices of all orders placed on the date, excluding freight."
+      - name: freight_total
+        description: "Freight of all orders placed on the date."
+      - name: payment_total
+        description: "Payments of all orders placed on the date."
+      - name: items_count_delivered
+        description: "Item lines of the delivered orders placed on the date."
+      - name: item_price_total_delivered
+        description: "Item prices of the delivered orders placed on the date, excluding freight."
+      - name: freight_total_delivered
+        description: "Freight of the delivered orders placed on the date."
+      - name: payment_total_delivered
+        description: "Payments of the delivered orders placed on the date."
