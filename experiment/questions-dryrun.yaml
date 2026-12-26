@@ -1,0 +1,15 @@
+# Placeholder questions to test the harness and each model's tool calling (just experiment-dryrun).
+# Not part of the experiment: the real questions go in questions.yaml, written by the project owner.
+
+questions:
+  - id: d01
+    kind: dryrun
+    text: How many orders were placed in total, of any status?
+    gold_sql: select count(*) from gold.fct_orders
+
+  - id: d02
+    kind: dryrun
+    text: How many orders were canceled, per customer state? Give the five states with the most.
+    gold_sql: |
+      select customer_state_code, count(*) from gold.fct_orders
+      where order_status = 'canceled' group by 1 order by 2 desc, 1 limit 5

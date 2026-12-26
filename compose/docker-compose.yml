@@ -27,6 +27,7 @@ x-tools-build: &tools-build
     OSSIE_CONVERTERS_COMMIT: ${OSSIE_CONVERTERS_COMMIT}
     PYSHACL_VERSION: ${PYSHACL_VERSION}
     RDFLIB_VERSION: ${RDFLIB_VERSION}
+    OPENAI_PY_VERSION: ${OPENAI_PY_VERSION}
 
 services:
   # ---------- storage ----------
@@ -150,6 +151,7 @@ services:
       TRINO_OPENMETADATA_PASSWORD: ${TRINO_OPENMETADATA_PASSWORD}
       TRINO_SUPERSET_PASSWORD: ${TRINO_SUPERSET_PASSWORD}
       TRINO_ONTOP_PASSWORD: ${TRINO_ONTOP_PASSWORD}
+      TRINO_AI_PASSWORD: ${TRINO_AI_PASSWORD}
     volumes:
       - ./trino/auth_init.py:/lab/auth_init.py:ro
       - trino-auth:/auth
@@ -219,7 +221,9 @@ services:
       TRINO_ANALYST_PASSWORD: ${TRINO_ANALYST_PASSWORD}
       TRINO_SUPERSET_PASSWORD: ${TRINO_SUPERSET_PASSWORD}
       TRINO_ONTOP_PASSWORD: ${TRINO_ONTOP_PASSWORD}
+      TRINO_AI_PASSWORD: ${TRINO_AI_PASSWORD}
       SUPERSET_ADMIN_PASSWORD: ${SUPERSET_ADMIN_PASSWORD}
+      OPENROUTER_API_KEY: ${OPENROUTER_API_KEY:-}
     volumes:
       - ../scripts:/work/scripts:ro
       - ../ingest:/work/ingest     # rw: download.py records the checksum manifest
@@ -227,6 +231,7 @@ services:
       - ../dbt:/work/dbt
       - ../semantic:/work/semantic   # rw: the Ossie export (just semantic)
       - ../ontology:/work/ontology   # rw: generated vocabularies, metrics.ttl, build/ (just ontology)
+      - ../experiment:/work/experiment   # rw: AI experiment questions, contexts, transcripts
       - trino-auth:/run/trino-auth:ro
       - polaris-creds:/run/polaris-creds:ro
     mem_limit: 2g

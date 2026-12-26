@@ -126,13 +126,37 @@ shapes-test:
 ontology-check: shapes-test
     {{core}} exec -T tools python scripts/ontology/check.py
 
+# Phase 6: write what the model sees in each condition (experiment/contexts/A.md, B.md, C.md)
+experiment-context:
+    {{core}} exec -T tools python scripts/experiment/context.py
+
+# Phase 6: call each tool directly (run_sql as ai, query_metric, run_sparql), no model involved
+experiment-smoke:
+    {{core}} exec -T tools python scripts/experiment/tools_smoke.py
+
+# Phase 6: run every question's gold SQL and print the gold answers, for review
+experiment-gold questions="experiment/questions.yaml":
+    {{core}} exec -T tools python scripts/experiment/gold.py /work/{{questions}}
+
+# Phase 6: test the harness and a model's tool calling on two placeholder questions (1 repeat)
+experiment-dryrun model="strong":
+    $v = git describe --tags --always --dirty; {{core}} exec -T -e LAYERS_VERSION=$v tools python scripts/experiment/harness.py --model {{model}} --questions /work/experiment/questions-dryrun.yaml --repeats 1
+
+# Phase 6: run the experiment for one model (needs `just up-ontology`), e.g. `just experiment small --only q01`
+experiment model="strong" *args:
+    $v = git describe --tags --always --dirty; {{core}} exec -T -e LAYERS_VERSION=$v tools python scripts/experiment/harness.py --model {{model}} {{args}}
+
+# Phase 6: comparison table from the results (latest batch of each model) into experiment/report.md
+experiment-report *args:
+    {{core}} exec -T tools python scripts/experiment/report.py {{args}}
+
 # Install the Git pre-commit hook: parses the ontology files and runs the shape tests (uv, no stack needed)
 hooks:
     @Copy-Item -Force scripts/hooks/pre-commit .git/hooks/pre-commit; 'Installed .git/hooks/pre-commit'
 
 # Interactive SQL shells. `just trino` logs in as engineer; `just trino analyst`, `just trino superset` or `just trino ontop` as those users.
 trino user="engineer":
-    @$e = Get-Content .env | ConvertFrom-StringData; $cat = @{ engineer = 'lake_engineer'; analyst = 'lake_analyst'; superset = 'lake_bi'; ontop = 'lake_analyst' }['{{user}}']; {{core}} exec -e TRINO_PASSWORD=$($e['TRINO_{{uppercase(user)}}_PASSWORD']) trino trino --server https://localhost:8443 --truststore-path /etc/trino/auth/trino.crt --user {{user}} --password --catalog $cat
+    @$e = Get-Content .env | ConvertFrom-StringData; $cat = @{ engineer = 'lake_engineer'; analyst = 'lake_analyst'; superset = 'lake_bi'; ontop = 'lake_analyst'; ai = 'lake_ai' }['{{user}}']; {{core}} exec -e TRINO_PASSWORD=$($e['TRINO_{{uppercase(user)}}_PASSWORD']) trino trino --server https://localhost:8443 --truststore-path /etc/trino/auth/trino.crt --user {{user}} --password --catalog $cat
 
 spark-sql:
     {{core}} exec spark /opt/spark/bin/spark-sql

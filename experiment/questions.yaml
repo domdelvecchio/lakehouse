@@ -1,0 +1,25 @@
+# The experiment's questions (phase 6). Written by the project owner, as a real user would ask;
+# gold answers drafted by Claude and checked by the owner. Plan: 10 questions, about 4 traps
+# (revenue, late deliveries, repeat customers, customers vs customer_id), 3 metric questions
+# and 3 about entities and relationships.
+#
+# For each question:
+#   id        q01, q02, ...
+#   kind      trap | metric | entity
+#   text      the question, as the model will see it
+#   gold_sql  SQL (Trino, catalog lake_engineer) returning the correct answer: one value, or
+#             (label, value) rows for a list. Follows the agreed business definitions.
+#   tolerance optional relative tolerance for amounts (default 0.005); counts must be exact
+#   notes     optional: what the trap is, how the gold answer was checked
+#
+# Example (format only, not one of the questions):
+#   - id: q01
+#     kind: metric
+#     text: What was the revenue in each region in 2017?
+#     gold_sql: |
+#       select c.region_name, sum(i.item_price)
+#       from gold.fct_order_items i join gold.dim_customer c using (customer_unique_id)
+#       where i.order_status = 'delivered' and year(i.purchase_date) = 2017
+#       group by 1
+
+questions: []

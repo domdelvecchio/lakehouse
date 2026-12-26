@@ -80,6 +80,11 @@ check("ontop reads bronze (lake_analyst) - Polaris refuses",
       trino("ontop", "SELECT count(*) FROM bronze.orders"), "deny")
 check("ontop uses lake_engineer catalog - Trino rule refuses",
       trino("ontop", "SELECT count(*) FROM lake_engineer.gold.fct_orders"), "deny")
+check("ai reads gold (lake_ai)", trino("ai", "SELECT count(*) FROM gold.fct_orders"), "allow")
+for ns, table in (("semantic", "customer_delivered_orders"), ("metrics", "sales_monthly"), ("silver", "orders")):
+    check(f"ai reads {ns} (lake_ai) - Polaris refuses", trino("ai", f"SELECT count(*) FROM {ns}.{table}"), "deny")
+check("ai uses lake_analyst catalog - Trino rule refuses",
+      trino("ai", "SELECT count(*) FROM lake_analyst.metrics.sales_monthly"), "deny")
 
 print("DuckDB (same Polaris catalog, no Trino involved)")
 check("engineer reads bronze", duck("engineer", "SELECT count(*) FROM lake.bronze.orders"), "allow")

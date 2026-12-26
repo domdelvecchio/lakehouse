@@ -1,6 +1,6 @@
 # Implementation notes
 
-Companion to [PLAN.md](PLAN.md). PLAN.md says what the lab is for; this file records how it is built and the decisions taken along the way. Phases 1 to 5 are built; phases 6 to 8 are planned in detail when we reach them.
+Companion to [PLAN.md](PLAN.md). PLAN.md says what the lab is for; this file records how it is built and the decisions taken along the way. Phases 1 to 5 are built. Phase 6's harness is built and its runs are pending. Phases 7 and 8 are planned in detail when we reach them.
 
 ## Decisions
 
@@ -24,6 +24,9 @@ Companion to [PLAN.md](PLAN.md). PLAN.md says what the lab is for; this file rec
 | Ontology access (phase 5) | Ontop queries Trino as a read-only user `ontop` on `lake_analyst`: gold and `semantic`, not bronze | Same pattern as Superset; nothing new in Polaris |
 | Definitions in the ontology (phase 5) | OWL 2 QL cannot say "after" or "more than one", so the mapping's SQL decides who is a `:Sale`, `:LateDelivery` or `:RepeatCustomer`, restating MetricFlow's rules; `rdfs:comment` states them in words. `ontology-check` compares SPARQL with the same reference values as `metrics-check`, so a drift fails. `metrics.ttl` is generated from the Ossie file | Two restatements of a rule, guarded by one set of reference values, instead of one layer reading the other |
 | SHACL checks (phase 5) | No CI service: a Git pre-commit hook (`just hooks`) parses the files and runs the shape tests; `just ontology-check` validates real data | Fast checks where they cannot be forgotten, data checks with the stack |
+| AI provider (phase 6) | OpenRouter through the OpenAI-compatible API (`openai` Python client). One strong model (Claude Sonnet 5.6) and one small open-weights model (Qwen3.6 27B), each pinned to one provider with fallbacks off | One client for both models, and for Ollama later. Pinning the provider keeps repeats on the same weights and quantisation |
+| AI question set size (phase 6) | 10 questions: about 4 traps, 3 metric, 3 entity/relationship. Each asked 3 times per condition | Enough to see a difference on the traps, few enough to write and check every gold answer by hand |
+| AI data access (phase 6) | `run_sql` reads gold only, in every condition, as a new `ai` identity (Polaris principal `ai`, catalog role `lake_ai`, Trino catalog `lake_ai`). `query_metric` (B) and `run_sparql` (C) are extra tools on top | The conditions differ only in what the model is told and the extra tool, never in the data it can read. `ai` cannot read `semantic` or `metrics`, so condition A cannot find the answers precomputed |
 | SHACL data (phase 5) | One purchase month (default 2017-11), fetched from Ontop with SPARQL CONSTRUCT, not the full graph | The full graph is 3.2 million triples, about 8 GB in pySHACL (measured on a 10% slice: 800 MB) |
 
 ## Phase 1: foundations
@@ -337,6 +340,109 @@ The fixed facts (the SKOS files and `metrics.ttl`) are merged into `build/facts.
 - `ontop materialize` writes the full graph (3.2 million triples, 568 MB) in 72 seconds. That size is why SHACL runs on one month.
 - Trino reads `rules.json` only at start, so a new Trino user needs a Trino restart. A fresh `just up` handles this.
 
+## Phase 6: AI experiment
+
+Does a model answer business questions better with a metrics layer or an ontology than with tables alone? Each question is asked in three conditions:
+
+| Condition | The model is told | Tools |
+| --- | --- | --- |
+| A, raw | The task, and gold's table and column names and types (no descriptions) | `run_sql` |
+| B, metrics | A, plus every metric and dimension of the metrics layer with its description | `run_sql`, `query_metric` |
+| C, ontology | A, plus the ontology summary: classes, relationships, attributes, vocabularies, metrics | `run_sql`, `run_sparql` |
+
+The contexts are generated (`just experiment-context`) into [experiment/contexts/](../experiment/contexts/), so the exact text each model saw is in Git. C leaves out the summary's example queries, because those are the phase 5 check queries and sit close to the trap answers. A neutral example (orders by status) replaces them.
+
+### Files
+
+- [experiment/models.yaml](../experiment/models.yaml): the models, with provider, temperature, token limit and the tool-call limit (15).
+- [experiment/questions.yaml](../experiment/questions.yaml): the 10 questions, with gold SQL. Written by the project owner; `just experiment-gold` prints every gold answer for review.
+- [experiment/questions-dryrun.yaml](../experiment/questions-dryrun.yaml): two placeholder questions to test the harness and a model's tool calling.
+- [scripts/experiment/](../scripts/experiment/):
+  - `harness.py` runs the conversations.
+  - `tools.py` holds the tools.
+  - `score.py` handles scoring.
+  - `results.py` writes the results table.
+  - `report.py` writes [experiment/report.md](../experiment/report.md).
+  - `context.py` builds the contexts.
+  - `gold.py` prints the gold answers.
+  - `tools_smoke.py` checks the tools with no model involved.
+
+### How a run works
+
+1. **Conversation.** Each question, condition and repeat is one conversation. The system message is the context and the user message is the question. The model calls tools until it calls `submit_answer`, which takes `{value, rows[{label, value}], explanation}`.
+   - At 15 tool calls the model is told to submit, and `submit_answer` is forced.
+   - A model that replies with text instead of a tool call is reminded once.
+   - Tool errors go back to the model as text, so it can correct itself.
+2. **Tools.**
+   - `run_sql`: Trino as `ai`, read-only, gold only, at most 50 rows shown.
+   - `query_metric`: takes metric and dimension names and is checked against the manifest. MetricFlow compiles the SQL (`mf query --explain`), which runs on `lake_analyst` as the read-only `analyst`.
+   - `run_sparql`: the Ontop endpoint.
+3. **Scoring** ([score.py](../scripts/experiment/score.py)).
+   - Each question's gold SQL runs as the engineer.
+   - Counts must match exactly. Amounts must be within 0.5%.
+   - A list must have the same labels and every value right. Labels are compared ignoring case, accents and punctuation, and through the SKOS vocabularies, so "South", "Sul" and "sul" are the same region and "São Paulo" matches "SP". Without that, condition C, which sees the English labels, would be marked wrong for naming a region in English.
+4. **Records.**
+   - One row per conversation in the Iceberg table `lake_engineer.experiment.runs`. Each row holds:
+     - the answer, the gold answer, and whether it was correct;
+     - tool call counts and errors;
+     - tokens, cost (from OpenRouter's usage) and time;
+     - the provider requested (`provider`) and the one OpenRouter actually routed to (`served_by`);
+     - the layers version (`git describe`) and the question file's hash.
+   - The full transcript goes to `experiment/runs/<batch>/` (git-ignored).
+5. **Report** (`just experiment-report`). For each model and condition:
+   - accuracy over all runs;
+   - questions answered correctly by the majority of repeats;
+   - consistency: the share of questions whose repeats all gave the same answer;
+   - median tool calls, cost and median time.
+
+   A table per question follows. By default the report uses each model's latest batch that is not a dry run.
+
+### Recipes
+
+| Recipe | Does |
+| --- | --- |
+| `just experiment-context` | Writes the three contexts |
+| `just experiment-smoke` | Calls each tool directly: 11 checks, no model |
+| `just experiment-gold [questions=…]` | Prints every gold answer |
+| `just experiment-dryrun [model]` | Two placeholder questions, 1 repeat, all conditions |
+| `just experiment [model] [--only q01] [--repeats N] [--conditions A,B]` | The experiment for one model |
+| `just experiment-report` | Writes experiment/report.md |
+
+The experiment needs `just up-ontology` (Ontop) and `OPENROUTER_API_KEY` in `.env`. Set a credit limit on the key in OpenRouter.
+
+### Checks so far
+
+- **`just access-check`** (26/26) adds these checks for `ai`:
+  - It reads gold.
+  - Polaris refuses it on `semantic`, `metrics` and silver.
+  - Trino's rule refuses it on `lake_analyst`.
+- **`just experiment-smoke`** (11/11):
+  - `run_sql` reads gold, and is refused on `semantic`, on another catalog and on a write.
+  - `query_metric` gives GMV 13,221,498.11 and late deliveries by region, and rejects an invalid metric name.
+  - `run_sparql` counts 96,478 sales and lists the regions' labels.
+  - Each tool is refused in a condition that does not offer it.
+- **Scorer:** label synonyms, the 0.5% tolerance and exact counts were checked by hand.
+  - GMV plus freight is not accepted as GMV.
+- **`just experiment-gold experiment/questions-dryrun.yaml`:** runs.
+- **Dry run** (`just experiment-dryrun`, 2 placeholder questions × 3 conditions, 1 repeat):
+
+  | Model | Correct | Tool errors | Cost | Time per conversation |
+  | --- | --- | --- | --- | --- |
+  | strong (Claude Sonnet 5.6, Anthropic) | 6/6 | 0 | $0.104 | 4–7 s |
+  | small (Qwen3.6 27B, DeepInfra fp8) | 6/6 | 0 | $0.023 | 9–12 s |
+
+  - Both models called tools and `submit_answer` correctly.
+  - In B, both used `query_metric` for the total orders.
+  - Neither used SPARQL in C, which is expected for questions this simple.
+  - C's longer context makes it the most expensive condition: about 2.5 times A's prompt tokens for the strong model.
+
+### Findings
+
+- Gold stores region names in Portuguese (`Sul`), while the ontology's SKOS labels are English and Portuguese. That is why labels are matched through the vocabularies.
+- The ontology summary called the geography prefix `geo1:` (rdflib's name for it) and never declared `cat:` or `geo:`. The C context now declares both, as `geo:`.
+
 ## Open items for later phases
 
-- Phase 6: which model runs first. Questions: written by the project owner then (see AI experiment approach).
+- Phase 6:
+  - The project owner writes the 10 questions; Claude drafts the gold SQL and the owner checks it.
+  - Tag the layers `layers-v1` before the first real run.

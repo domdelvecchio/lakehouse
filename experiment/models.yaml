@@ -1,0 +1,27 @@
+# Models for the AI experiment, called through an OpenAI-compatible API.
+# OpenRouter (key OPENROUTER_API_KEY in .env). The provider is pinned and fallbacks are off, so
+# every conversation of a model is served the same way (OpenRouter can serve one model from
+# several providers, sometimes with different quantisation). Ollama later: base_url
+# http://host.docker.internal:11434/v1, no provider block.
+#
+# temperature: null keeps each model's default, so the repeats measure real run-to-run variation.
+
+settings:
+  max_tool_calls: 15        # tool calls per conversation before the model must submit
+
+models:
+  strong:
+    id: anthropic/claude-sonnet-5.6
+    base_url: https://openrouter.ai/api/v1
+    api_key_env: OPENROUTER_API_KEY
+    provider: { order: [anthropic], allow_fallbacks: false }
+    temperature: null
+    max_tokens: 4096
+
+  small:
+    id: qwen/qwen3.6-27b      # open weights (Qwen/Qwen3.6-27B), can also run locally through Ollama
+    base_url: https://openrouter.ai/api/v1
+    api_key_env: OPENROUTER_API_KEY
+    provider: { order: [deepinfra/fp8], allow_fallbacks: false }
+    temperature: null
+    max_tokens: 4096

@@ -1,5 +1,5 @@
 #!/bin/sh
-# Creates the lake catalog, its namespaces, roles and the engineer, analyst and bi
+# Creates the lake catalog, its namespaces, roles and the engineer, analyst, bi and ai
 # principals in Polaris.
 # Safe to run again: existing objects are kept; catalog properties are re-applied.
 set -eu
@@ -78,8 +78,9 @@ grant() { # grant CATALOG_ROLE GRANT_JSON what
 grant catalog_admin '{"type": "catalog", "privilege": "CATALOG_MANAGE_CONTENT"}' "catalog_admin: manage content"
 
 # 3. Namespaces: the medallion layers, plus semantic (helper models for the metrics
-#    layer) and metrics (tables generated from MetricFlow for BI tools).
-for ns in bronze silver gold semantic metrics; do
+#    layer), metrics (tables generated from MetricFlow for BI tools) and experiment (AI
+#    experiment results, phase 6).
+for ns in bronze silver gold semantic metrics experiment; do
   code=$(api POST "/api/catalog/v1/$CATALOG/namespaces" "{\"namespace\": [\"$ns\"]}")
   expect "200 409" "$code" "namespace $ns"
 done
@@ -88,13 +89,14 @@ done
 #      engineer -> engineer_role -> lake_engineer: manage everything in the catalog
 #      analyst  -> analyst_role  -> lake_analyst:  read silver, gold, semantic, metrics; not bronze
 #      bi       -> bi_role       -> lake_bi:       read metrics only (Superset)
+#      ai       -> ai_role       -> lake_ai:       read gold only (the AI experiment's run_sql)
 #    Polaris vends storage credentials only for tables a principal may read, so an engine
 #    acting for the analyst cannot reach bronze files either.
-for r in engineer_role analyst_role bi_role; do
+for r in engineer_role analyst_role bi_role ai_role; do
   code=$(api POST /api/management/v1/principal-roles "{\"principalRole\": {\"name\": \"$r\"}}")
   expect "201 409" "$code" "principal role $r"
 done
-for r in lake_engineer lake_analyst lake_bi; do
+for r in lake_engineer lake_analyst lake_bi lake_ai; do
   code=$(api POST "/api/management/v1/catalogs/$CATALOG/catalog-roles" "{\"catalogRole\": {\"name\": \"$r\"}}")
   expect "201 409" "$code" "catalog role $r"
 done
@@ -113,13 +115,14 @@ read_ns() { # read_ns CATALOG_ROLE NAMESPACE...: read-only access to the tables 
 }
 
 # Readers may list namespaces (so SHOW SCHEMAS works; names are visible, ungranted tables are not).
-for r in lake_analyst lake_bi; do
+for r in lake_analyst lake_bi lake_ai; do
   grant "$r" '{"type": "catalog", "privilege": "NAMESPACE_LIST"}' "$r: list namespaces"
 done
 read_ns lake_analyst silver gold semantic metrics
 read_ns lake_bi metrics
+read_ns lake_ai gold
 
-for pair in engineer_role:lake_engineer analyst_role:lake_analyst bi_role:lake_bi; do
+for pair in engineer_role:lake_engineer analyst_role:lake_analyst bi_role:lake_bi ai_role:lake_ai; do
   pr=${pair%%:*} cr=${pair##*:}
   code=$(api PUT "/api/management/v1/principal-roles/$pr/catalog-roles/$CATALOG" "{\"catalogRole\": {\"name\": \"$cr\"}}")
   expect "200 201" "$code" "$pr holds $cr"
@@ -136,7 +139,7 @@ save_creds() { # save_creds NAME (from /tmp/resp)
   printf 'POLARIS_CLIENT_ID=%s\nPOLARIS_CLIENT_SECRET=%s\n' "$id" "$secret" > "/creds/$1.env"
 }
 
-for pair in engineer:engineer_role analyst:analyst_role bi:bi_role; do
+for pair in engineer:engineer_role analyst:analyst_role bi:bi_role ai:ai_role; do
   p=${pair%%:*} pr=${pair##*:}
   code=$(api GET "/api/management/v1/principals/$p")
   if [ "$code" = 404 ]; then
