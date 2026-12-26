@@ -332,6 +332,20 @@ services:
       - trino-auth:/run/trino-auth:ro
     profiles: [ingest]
 
+  screenshots:   # run on demand (just report-screenshots): captures OpenMetadata and Superset pages
+    build:
+      context: ./screenshots
+      args:
+        PLAYWRIGHT_VERSION: ${PLAYWRIGHT_VERSION}
+    image: lakehouse/screenshots:${PLAYWRIGHT_VERSION}
+    environment:
+      OM_ADMIN_PASSWORD: ${OM_ADMIN_PASSWORD}
+      SUPERSET_ADMIN_PASSWORD: ${SUPERSET_ADMIN_PASSWORD}
+    volumes:
+      - ../scripts/report:/work/report:ro
+      - ../docs/report/img:/work/img   # rw: the screenshots
+    profiles: [report]
+
   # ---------- semantic (phase 4): Superset on the metric tables, http://localhost:8088 ----------
   superset:
     build:

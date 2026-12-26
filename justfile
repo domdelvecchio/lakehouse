@@ -150,6 +150,10 @@ experiment model="strong" *args:
 experiment-report *args:
     {{core}} exec -T tools python scripts/experiment/report.py {{args}}
 
+# Report: capture OpenMetadata and Superset screenshots into docs/report/img (needs up-gov and up-semantic)
+report-screenshots *names:
+    {{dc}} --profile report run --rm --build screenshots python /work/report/screenshots.py {{names}}
+
 # Install the Git pre-commit hook: parses the ontology files and runs the shape tests (uv, no stack needed)
 hooks:
     @Copy-Item -Force scripts/hooks/pre-commit .git/hooks/pre-commit; 'Installed .git/hooks/pre-commit'

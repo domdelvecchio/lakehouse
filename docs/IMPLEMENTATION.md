@@ -1,6 +1,6 @@
 # Implementation notes
 
-Companion to [PLAN.md](PLAN.md). PLAN.md says what the lab is for; this file records how it is built and the decisions taken along the way. Phases 1 to 5 are built. Phase 6's harness is built and its runs are pending. Phases 7 and 8 are planned in detail when we reach them.
+Companion to [PLAN.md](PLAN.md). PLAN.md says what the lab is for; this file records how it is built and the decisions taken along the way. [REPORT.md](REPORT.md) describes the whole lab for a reader who reads nothing else, with diagrams and screenshots (`just report-screenshots` captures OpenMetadata, Superset and Ontop with headless Chromium, the `report` profile). Phases 1 to 5 are built. Phase 6's harness is built and its runs are pending. Phases 7 and 8 are planned in detail when we reach them.
 
 ## Decisions
 
