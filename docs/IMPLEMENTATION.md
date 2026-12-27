@@ -551,9 +551,26 @@ The local roles become one service principal each, with Unity Catalog grants ([s
 
 That is the experiment's pattern again, with a different model. The metrics layer settles the definitions: revenue, sales and lateness came out right every time, and so did average order value, computed across two views as the instruction says. A business word that differs from the stored value needs the ontology's vocabulary.
 
+A second space, "Olist lakehouse (metric views and gold)" (`just databricks-genie --space gold`), adds the nine gold tables and leaves out the region vocabulary.
+- [scripts/databricks/genie_experiment.py](../scripts/databricks/genie_experiment.py) (`just databricks-genie-experiment [--repeats N] [--only q01,...]`) asks it the experiment's ten questions and scores each answer against the reference SQL on the local Trino.
+- An answer counts as right if any pairing of a label column and a value column matches.
+- Transcripts go to `experiment/runs/genie-*.jsonl`, which git ignores.
+- For the gold descriptions to reach Genie, gold sets `persist_docs` (table comments) and the post-hook `column_comments()` ([portability.sql](../dbt/macros/portability.sql)) on Databricks only. dbt-databricks 1.13.2 skips column comments on managed Iceberg, but Unity Catalog accepts `COMMENT ON COLUMN`. All 86 gold columns carry their description.
+
+| Gold space | Total |
+| --- | --- |
+| with "use gold only where the metric views cannot answer" | 17/30 |
+| that sentence removed | 15/30 |
+| gold column descriptions added | 17/30 |
+
+- The five metric-view questions were right every time.
+- The questions that need single customers, products or orders were mostly wrong. Genie answered them by city or category from the metric views.
+- REPORT.md section 16 has the per-question table.
+
 Findings:
 - The Genie API takes the space as a serialised definition (format version 2), with at most one text instruction. Its `content` is a list of paragraphs.
 - A new space appears in `list_spaces` only after a short delay.
+- dbt-databricks' `persist_docs` logs "requested to update column comments, but file format parquet does not support that" for managed Iceberg tables and writes only the table comment.
 
 ### Check
 

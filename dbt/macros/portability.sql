@@ -23,3 +23,21 @@ from unnest(sequence(date '{{ start_date }}', date '{{ end_date }}', interval '1
 {% macro databricks__days_between(start_date, end_date) -%}
 select explode(sequence(date '{{ start_date }}', date '{{ end_date }}', interval 1 day)) as date_day
 {%- endmacro %}
+
+{# A post-hook: write each documented column's description as a column comment. Databricks only:
+   dbt-databricks 1.13.2 skips column comments on managed Iceberg tables, though Unity Catalog takes
+   COMMENT ON COLUMN. The statements run here and the hook returns no SQL of its own. #}
+{% macro column_comments() -%}
+    {{ return(adapter.dispatch('column_comments')()) }}
+{%- endmacro %}
+
+{% macro default__column_comments() -%}{%- endmacro %}
+
+{% macro databricks__column_comments() -%}
+    {%- if execute -%}
+        {%- for name, column in model.columns.items() if column.description -%}
+            {%- set text = column.description | trim | replace('\\', '\\\\') | replace("'", "\\'") -%}
+            {%- do run_query("comment on column " ~ this ~ "." ~ adapter.quote(name) ~ " is '" ~ text ~ "'") -%}
+        {%- endfor -%}
+    {%- endif -%}
+{%- endmacro %}

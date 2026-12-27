@@ -1,6 +1,6 @@
 # Local lakehouse lab: project report
 
-**Status:** phases 1 to 7 built and checked: the AI experiment ran for the small model (section 15), and the lakehouse is ported to Databricks Free Edition (section 16).
+**Status:** phases 1 to 7 built and checked: the AI experiment ran for the small model (section 15), and the lakehouse is ported to Databricks Free Edition (section 16). Phase 8 (Kubernetes) is deferred.
 **Last updated:** 2026-12-27 · Domenico Del Vecchio
 
 This report is meant to be read on its own: it explains what the lab is for, how it is built, what data it holds and how it is checked, without needing the plan ([PLAN.md](PLAN.md)) or the build log ([IMPLEMENTATION.md](IMPLEMENTATION.md)). Diagrams are written in Mermaid; they render on GitHub and GitLab, and in VS Code with a Mermaid preview extension. Screenshots are taken from the running lab by `just report-screenshots`.
@@ -971,6 +971,38 @@ Genie is Databricks' built-in assistant that answers business questions in SQL. 
 
 It is the experiment's finding again, with a different AI. The metrics layer settles the definitions: revenue, sales and lateness came out right every time. But a business word that differs from the stored value ("South" for `Sul`) needs the vocabulary from the ontology.
 
+#### The experiment's ten questions
+
+The six questions above are all answerable from the metric views. The experiment's ten questions are not: four of them (top customers, top products, sellers and customers in the same region, review scores of late orders) need single customers, products or orders. A second space, "Olist lakehouse (metric views and gold)" (`just databricks-genie --space gold`), adds the nine gold tables to the five metric views. `just databricks-genie-experiment` asks it the ten questions three times each and scores the answers against the experiment's reference SQL.
+
+Three versions of the space were tried. Each changes one thing:
+
+| Question | 1. Instruction: gold only where the metric views cannot answer | 2. That sentence removed | 3. Gold column descriptions added |
+| --- | --- | --- | --- |
+| q01 top 10 customers by revenue | 2/3 | 0/3 (cities) | 0/3 (cities) |
+| q02 average delivery time by region | 3/3 | 3/3 | 3/3 |
+| q03 revenue by region | 3/3 | 3/3 | 3/3 |
+| q04 top 10 products by revenue | 0/3 (categories) | 0/3 (categories) | 0/3 (categories) |
+| q05 late share by region | 3/3 | 3/3 | 3/3 |
+| q06 repeat customers | 3/3 | 3/3 | 3/3 |
+| q07 seller and customer in the same region | 0/3 | 0/3 (94,681; all delivered orders) | 0/3 (1; 94,681) |
+| q08 units of the best-selling product | 0/3 (a category) | 0/3 (a category) | 0/3 (a category, by month) |
+| q09 delivered orders with no payment | 3/3 | 3/3 | 3/3 |
+| q10 review score, late against on time | 0/3 | 0/3 | 2/3 |
+| **Total** | **17/30** | **15/30** | **17/30** |
+
+For comparison, the small model in the experiment scored 13/30 on gold alone, 28/30 with the metrics layer and 30/30 with the ontology as well (section 15).
+
+What the three runs show:
+- **The metrics layer worked again.** All five questions the metric views can answer were right in every run, 45 of 45 answers.
+- **Genie would not leave the metric views.** For questions about single customers or products it answered by city or by category, from the metric views, though `dim_customer` and `dim_product` were in the space. One answer labelled the category column `product_name`.
+- **Wording and descriptions changed little.** Removing the "gold only where needed" sentence did not move Genie to gold. Adding the descriptions of all 86 gold columns (version 3) fixed q10 twice. With three tries per question, the differences between the totals are within chance.
+- **q10's failure is the same as the experiment's.** Counting every order with `is_late = false` as on time includes orders never delivered: 4.21 instead of 4.29. Condition B failed on this question the same way.
+
+The likely cause is the space's remaining instruction, "answer with the measures of the metric views". It is right for metric questions and pulls Genie away from gold for all the others. The next things to try would be an instruction that says when to use gold, and example SQL that joins gold tables. Neither was tried. Databricks does not say which model Genie uses, and Free Edition lists Genie without restrictions, so the free tier is unlikely to explain the result.
+
+The scorer is lenient: an answer counts as right if any pairing of its label and value columns matches the reference. Even so, none of the wrong answers came close.
+
 ### Does Databricks hold the same lakehouse?
 
 Four checks compare the two platforms directly, and all pass:
@@ -990,6 +1022,8 @@ GMV is 13,221,498.11, there are 6,534 late deliveries and 2,801 repeat customers
 - **Timestamps need care.** Trino's `timestamp(6)` has no time zone; on Databricks the match is `timestamp_ntz`, not `timestamp`. The comparison of earliest and latest values proves there is no shift.
 - **Adapters do not ignore each other's settings.** dbt-trino turns dbt-databricks' `table_format: iceberg` into a table property Trino rejects, so the setting is applied on Databricks only.
 - **Ontop already speaks Databricks.** It maps the Databricks JDBC driver to its Spark SQL dialect, so the mapping ran as written.
+- **dbt-databricks does not write column comments on managed Iceberg.** `persist_docs` writes the table comment but skips the columns ("file format parquet does not support that"). Unity Catalog accepts `COMMENT ON COLUMN` on these tables, so a post-hook writes them.
+- **An AI assistant follows its instructions too well.** Genie, told to answer with the metric views, answered by city or category when asked about customers and products.
 
 ---
 
@@ -1029,6 +1063,7 @@ Requirements: Docker Desktop, [`just`](https://just.systems), about 8 GB of free
 | Databricks: metric tables, Ontop | `just databricks-metrics`, `just databricks-ontop` |
 | Databricks: checks | `just databricks-check`, `just databricks-access-check`, `just databricks-ontology-check` |
 | Databricks: Genie space, and its questions | `just databricks-genie`, `just databricks-genie-check --repeats 3` |
+| Databricks: Genie with gold, the ten experiment questions | `just databricks-genie --space gold`, `just databricks-genie-experiment` |
 | Stop (keep data) / delete everything | `just down` / `just nuke` |
 
 Logins: Superset `admin`, OpenMetadata `admin@open-metadata.org`, passwords in `.env`.
@@ -1038,8 +1073,8 @@ Logins: Superset `admin`, OpenMetadata `admin@open-metadata.org`, passwords in `
 ## 19. What comes next
 
 1. **Phase 6, the experiment:** done for the small model (section 15). The strong model is not run, to save cost.
-2. **Phase 7, Databricks bridge:** done (section 16), including a Genie space over the metric views.
-3. **Phase 8, Kubernetes:** move the stack to k3d with Helm charts where they exist; phases 2 to 6 must still pass.
+2. **Phase 7, Databricks bridge:** done (section 16), including two Genie spaces: one over the metric views, one over the metric views and gold.
+3. **Phase 8, Kubernetes:** deferred. The plan is to move the stack to k3d with Helm charts where they exist; phases 2 to 6 must still pass.
 
 ---
 
