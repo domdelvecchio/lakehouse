@@ -1,7 +1,7 @@
 # Local lakehouse lab: project report
 
-**Status:** phases 1 to 5 built and checked; phase 6 (AI experiment) run for the small model (results in section 15). This report is updated as the experiment runs.
-**Last updated:** 2026-12-26 · Domenico Del Vecchio
+**Status:** phases 1 to 7 built and checked: the AI experiment ran for the small model (section 15), and the lakehouse is ported to Databricks Free Edition (section 16).
+**Last updated:** 2026-12-27 · Domenico Del Vecchio
 
 This report is meant to be read on its own: it explains what the lab is for, how it is built, what data it holds and how it is checked, without needing the plan ([PLAN.md](PLAN.md)) or the build log ([IMPLEMENTATION.md](IMPLEMENTATION.md)). Diagrams are written in Mermaid; they render on GitHub and GitLab, and in VS Code with a Mermaid preview extension. Screenshots are taken from the running lab by `just report-screenshots`.
 
@@ -22,10 +22,11 @@ This report is meant to be read on its own: it explains what the lab is for, how
 13. [The ontology](#13-the-ontology)
 14. [How the lab checks itself](#14-how-the-lab-checks-itself)
 15. [The AI experiment](#15-the-ai-experiment)
-16. [Findings worth knowing](#16-findings-worth-knowing)
-17. [Running the lab](#17-running-the-lab)
-18. [What comes next](#18-what-comes-next)
-19. [Appendix: versions and repository layout](#19-appendix-versions-and-repository-layout)
+16. [The Databricks bridge](#16-the-databricks-bridge)
+17. [Findings worth knowing](#17-findings-worth-knowing)
+18. [Running the lab](#18-running-the-lab)
+19. [What comes next](#19-what-comes-next)
+20. [Appendix: versions and repository layout](#20-appendix-versions-and-repository-layout)
 
 ---
 
@@ -40,8 +41,9 @@ Its purpose is to answer one question with evidence: **does giving an AI model a
 | Data | 9 source files, 1.6 million rows in bronze; 99,441 orders, 96,096 customers, 3,095 sellers, 32,951 products, Sept 2016 to Oct 2018 |
 | Platform | 11 containers: object storage, Iceberg catalog, Spark, Trino, a tools container (DuckDB, dbt, MetricFlow, the harness), Ontop, OpenMetadata, Superset, and their databases and search index |
 | Semantics | 16 governed metrics; an ontology with 11 classes, 26 properties, 2 controlled vocabularies, 9 validation shapes |
-| Checks | about 190 automated checks across access, data, metrics and ontology; all pass |
+| Checks | about 300 automated checks across access, data, metrics and ontology, locally and on Databricks; all pass |
 | Experiment | Small model, 10 questions × 3 conditions × 3 repeats: tables only 43% correct, metrics layer 93%, ontology 100% |
+| Databricks | The same lakehouse on Databricks Free Edition: identical data and reference values; 9 lines of dbt SQL changed, no ontology line |
 
 ---
 
@@ -60,8 +62,8 @@ Two kinds of tools exist to write such rules down:
 
 1. **Storage, table format, catalog and compute are separate and swappable**, joined only by open standards (Apache Iceberg tables, the Iceberg REST catalog protocol). Spark writes, Trino and DuckDB read, and none of them needs to know where the files are.
 2. **Business meaning lives in versioned code**: metrics in YAML, concepts in Turtle files, mappings in R2RML, all in Git.
-3. **Those definitions measurably change AI answer quality** on the same questions (phase 6, in progress).
-4. **The same project ports to Databricks** with configuration changes, not rewrites (phase 7, planned).
+3. **Those definitions measurably change AI answer quality** on the same questions (phase 6, section 15).
+4. **The same project ports to Databricks** with configuration changes, not rewrites (phase 7, section 16).
 
 ### What is out of scope
 
@@ -162,17 +164,20 @@ Services are grouped in Docker Compose profiles, so only what a task needs runs:
 
 ### Databricks equivalents
 
-| Layer | In the lab | On Databricks |
-| --- | --- | --- |
-| Storage | SeaweedFS | Workspace storage; ADLS in Azure |
-| Table format | Iceberg | Delta or managed Iceberg |
-| Catalog | Polaris | Unity Catalog (also serves the Iceberg REST API) |
-| Compute | Spark, Trino | Serverless notebooks, SQL warehouse |
-| Transform | dbt-trino | dbt-databricks |
-| Metrics | MetricFlow, Ossie export | MetricFlow in dbt; Unity Catalog metric views |
-| Ontology | OWL/SKOS/SHACL + Ontop | Same files; Ontop over the SQL warehouse |
-| Discovery | OpenMetadata | Unity Catalog lineage; Purview in Azure |
-| Consumers | Superset, AI harness | AI/BI dashboards, Genie, same harness |
+Each layer has a Databricks counterpart. Phase 7 built the ones marked as done on Databricks Free Edition (section 16).
+
+| Layer | In the lab | On Databricks | Phase 7 |
+| --- | --- | --- | --- |
+| Storage | SeaweedFS | Workspace storage; ADLS in Azure | done (default storage, a volume for the CSVs) |
+| Table format | Iceberg | Delta or managed Iceberg | done: managed Iceberg |
+| Catalog | Polaris | Unity Catalog (also serves the Iceberg REST API) | done |
+| Compute | Spark, Trino | Serverless jobs, SQL warehouse | done |
+| Transform | dbt-trino | dbt-databricks | done, same dbt project |
+| Metrics | MetricFlow, Ossie export | MetricFlow in dbt; Unity Catalog metric views | done: both, generated from the same definitions |
+| Ontology | OWL/SKOS/SHACL + Ontop | Same files; Ontop over the SQL warehouse | done, files unchanged |
+| Access | Polaris grants, Trino users | Unity Catalog grants, service principals | done |
+| Discovery | OpenMetadata | Unity Catalog lineage; Purview in Azure | not ported |
+| Consumers | Superset, AI harness | AI/BI dashboards, Genie, same harness | not ported |
 
 ---
 
@@ -741,6 +746,7 @@ Every phase ends with an automated check, and all of them pass on a clean rebuil
 | Metrics | `just metrics-check` | Reference values from MetricFlow, the metric tables (Trino and DuckDB) and Superset's chart API | 38/38 |
 | Ontology | `just ontology-check` | 3 shape tests; 7 SPARQL queries equal the reference values; SHACL on one month | all pass |
 | Experiment tools | `just experiment-smoke` | Each AI tool works, and is refused where it should be | 11/11 |
+| Databricks | `just databricks-check`, `just databricks-access-check`, `just databricks-ontology-check` | Databricks holds the same data, metrics, access and ontology answers as the lab (section 16) | 74, 22/22, 9/9 |
 
 ---
 
@@ -880,7 +886,96 @@ Where no trap was involved (q02, q04, q07, q09), A was right every time. A also 
 
 ---
 
-## 16. Findings worth knowing
+## 16. The Databricks bridge
+
+The lab claims its definitions are portable: metrics in YAML, concepts in Turtle, mappings in R2RML, transformations in dbt. Phase 7 tested that claim by building the same lakehouse on **Databricks Free Edition**, a free, serverless workspace. The local lab is unchanged. Databricks is a second target, driven by `just databricks-…` commands from the same tools container, and either one runs without the other.
+
+### What runs where
+
+```mermaid
+flowchart LR
+  subgraph laptop["Laptop (tools container)"]
+    csv["Olist CSVs"]
+    dbtl["dbt, MetricFlow<br/>(target databricks)"]
+    checks["checks:<br/>local vs Databricks"]
+    ontop["Ontop<br/>:8082/sparql"]
+  end
+  subgraph ws["Databricks Free Edition workspace"]
+    vol["Volume<br/>lakehouse.raw.olist"]
+    subgraph job["Job lakehouse (bundle)"]
+      bronze["bronze task<br/>load_bronze.py, serverless"]
+      dbtj["dbt task<br/>dbt build"]
+    end
+    wh["SQL warehouse<br/>2X-Small, serverless"]
+    uc["Unity Catalog: lakehouse<br/>bronze, silver, gold, semantic,<br/>metrics (Iceberg), metric views"]
+  end
+  csv -- upload --> vol --> bronze --> uc
+  bronze -. then .-> dbtj
+  dbtj --> wh --> uc
+  dbtl -- token --> wh
+  checks -- token, and each role --> wh
+  ontop -- "service principal<br/>lakehouse-analyst" --> wh
+```
+
+- **Data.** `just databricks-upload` creates the `lakehouse` catalog and uploads the nine CSVs to a volume, checking each file's size against the download manifest.
+- **The job.** A Databricks Asset Bundle ([databricks/databricks.yml](../databricks/databricks.yml)) defines one job with two tasks:
+  - `bronze` runs the same Spark loader as the local lab, on serverless compute;
+  - `dbt` runs `dbt build` on the SQL warehouse, creating silver, gold, semantic and the metric views.
+
+  `just databricks-run` deploys and runs the job, which takes about 3.5 minutes.
+- **From the laptop.** dbt also runs locally against Databricks (`just dbt-databricks build`), and the metric tables are written from the laptop (`just databricks-metrics`).
+- **Tables.** Every table dbt builds is a **managed Iceberg** table in Unity Catalog, the same table format as the local lake. The two small seed tables are Delta, because dbt-databricks refuses Iceberg for seeds.
+
+### What was portable
+
+| Part | Ran unchanged | Changed to run on both | New, Databricks only |
+| --- | --- | --- | --- |
+| Bronze load | the loader's logic and its row-count check | 2 parameters: input folder and target namespace | upload script, job task |
+| dbt models | all silver and gold logic: joins, window functions, `count_if`, decimals | 8 timestamp casts and the calendar table, through 2 small macros; 2 tests rewritten portably; string types in seeds; source catalog from the target | a `databricks` profile target |
+| Metrics (MetricFlow) | all 16 metrics and 8 semantic models | 2 entity keys: `varchar` or `string` by target | MetricFlow used as a library to render Databricks SQL |
+| Metric tables | the 7 table definitions | the writer can target either platform | |
+| Metric views | | | 5 Unity Catalog metric views, generated from the semantic models |
+| Ontology | ontology, vocabularies, shapes, R2RML mapping, lenses, SPARQL queries: **no line changed** | | a connection settings file; the Databricks JDBC driver in the Ontop image |
+| Access model | the four roles and what each may read | | one service principal per role, Unity Catalog grants |
+
+In numbers: of about 900 lines of dbt models and YAML, 9 lines of SQL and 7 lines of YAML changed, and every change works on both platforms. The ontology needed none. What Databricks needed beyond that is platform glue: the bundle, the upload, the grants, and the scripts that compare both sides.
+
+### What has no direct equivalent
+
+- **Metric views have one source table.** Each semantic model becomes one metric view, joined to its dimensions:
+  - `mv_orders`
+  - `mv_order_items`
+  - `mv_payments`
+  - `mv_reviews`
+  - `mv_customer_sales`
+
+  15 of the 16 metrics fit. `average_order_value` (GMV divided by delivered orders) combines two semantic models, so it stays in MetricFlow and in the metric tables. It isn't written a second way.
+- **Groups.** Free Edition's workspace groups cannot receive Unity Catalog grants, so each role is a service principal of its own. The service principals log in with short-lived OAuth secrets, created when needed, so no role password is stored.
+- **Not ported:** Superset, OpenMetadata and the AI experiment. Unity Catalog has its own lineage and discovery, Databricks has its own dashboards and Genie, and the experiment's result does not depend on the platform.
+
+### Does Databricks hold the same lakehouse?
+
+Four checks compare the two platforms directly, and all pass:
+
+| Check | Command | What it compares | Result |
+| --- | --- | --- | --- |
+| Day one | `just databricks-day-one` | What Free Edition allows: token login, SQL, catalogs, managed Iceberg, metric views, volumes, Git folders | 8/8 |
+| Data and metrics | `just databricks-check` | Row counts of all 20 tables; 58 sums and date ranges in gold; the 8 reference values; Iceberg format; the 7 metric tables; the metric views by region against MetricFlow on the laptop | all 74 pass |
+| Access | `just databricks-access-check` | Each role reads its schemas, is refused on the others and cannot write | 22/22 |
+| Ontology | `just databricks-ontology-check` | The 7 SPARQL reference values and SHACL on one month, through Ontop on Databricks | 9/9 |
+
+GMV is 13,221,498.11, there are 6,534 late deliveries and 2,801 repeat customers, on both platforms and through every path: SQL, MetricFlow, metric views and SPARQL. The same SHACL sample has 258,189 triples on both.
+
+### Lessons
+
+- **"Iceberg" can be reported as Delta.** The Unity Catalog API labels managed Iceberg tables as `DELTA`. `DESCRIBE` and Unity Catalog's own Iceberg REST catalog show they are Iceberg version 2.
+- **Timestamps need care.** Trino's `timestamp(6)` has no time zone; on Databricks the match is `timestamp_ntz`, not `timestamp`. The comparison of earliest and latest values proves there is no shift.
+- **Adapters do not ignore each other's settings.** dbt-trino turns dbt-databricks' `table_format: iceberg` into a table property Trino rejects, so the setting is applied on Databricks only.
+- **Ontop already speaks Databricks.** It maps the Databricks JDBC driver to its Spark SQL dialect, so the mapping ran as written.
+
+---
+
+## 17. Findings worth knowing
 
 Things the lab learned that are not obvious from documentation:
 
@@ -894,7 +989,7 @@ Things the lab learned that are not obvious from documentation:
 
 ---
 
-## 17. Running the lab
+## 18. Running the lab
 
 Requirements: Docker Desktop, [`just`](https://just.systems), about 8 GB of free memory for the full stack, and a free Kaggle account. No Python is needed on the host.
 
@@ -911,36 +1006,41 @@ Requirements: Docker Desktop, [`just`](https://just.systems), about 8 GB of free
 | SQL shell as a given user | `just trino analyst` |
 | Experiment | `just experiment-gold`, `just experiment strong`, `just experiment-report` |
 | Refresh this report's screenshots | `just report-screenshots` |
+| Databricks: catalog, data, grants | `just databricks-upload`, `just databricks-grants` (needs `DATABRICKS_HOST` and `DATABRICKS_TOKEN` in `.env`) |
+| Databricks: job (bronze, dbt, metric views) | `just databricks-run` |
+| Databricks: metric tables, Ontop | `just databricks-metrics`, `just databricks-ontop` |
+| Databricks: checks | `just databricks-check`, `just databricks-access-check`, `just databricks-ontology-check` |
 | Stop (keep data) / delete everything | `just down` / `just nuke` |
 
 Logins: Superset `admin`, OpenMetadata `admin@open-metadata.org`, passwords in `.env`.
 
 ---
 
-## 18. What comes next
+## 19. What comes next
 
-1. **Phase 6, the experiment:** write the 10 questions and their gold SQL, tag `layers-v1`, run both models, write up the results in section 15.
-2. **Phase 7, Databricks bridge:** port the dbt models, metrics and ontology mappings to Databricks Free Edition and document what was portable and what was platform glue. A Git remote will be needed then, since Databricks Git folders clone from a Git provider.
+1. **Phase 6, the experiment:** done for the small model (section 15). The strong model is not run, to save cost.
+2. **Phase 7, Databricks bridge:** done (section 16). Optional next step: a Genie space over the metric views.
 3. **Phase 8, Kubernetes:** move the stack to k3d with Helm charts where they exist; phases 2 to 6 must still pass.
 
 ---
 
-## 19. Appendix: versions and repository layout
+## 20. Appendix: versions and repository layout
 
 ### Repository
 
 ```
 compose/            Docker Compose stack, one folder per service; versions.env pins everything
 ingest/             Kaggle download and Spark load to bronze
-dbt/                dbt project: silver, gold, semantic models and metrics, seeds, tests
+dbt/                dbt project: silver, gold, semantic models and metrics, seeds, tests, metric views
+databricks/         Databricks Asset Bundle: the job (bronze, dbt)
 semantic/           Ossie export of the metrics layer (generated, committed)
 ontology/           OWL, SKOS, SHACL, mappings, SPARQL queries, summary for the AI
 experiment/         Questions, models, generated contexts, results report
-scripts/            Checks, OpenMetadata and Superset setup, ontology build, experiment harness, report
+scripts/            Checks, OpenMetadata and Superset setup, ontology build, experiment harness, report, Databricks
 docs/               PLAN.md, IMPLEMENTATION.md, this report and its screenshots
 justfile            Every command
 ```
 
 ### Pinned versions
 
-SeaweedFS 4.59 · Postgres 17.12 · Polaris 1.9.1 · Trino 484 · Spark 4.1.4 with Iceberg 1.12.0 · DuckDB 2.0.1 · dbt-core 1.12.8 with dbt-trino 1.12.0 · dbt-metricflow 0.16.0 · Superset 6.1.0 · Ontop 5.5.0 · pySHACL 0.40.2 · rdflib 7.6.0 · OpenMetadata 2.1.2 · Elasticsearch 9.3.0 · openai (Python) 3.76.1 · Playwright 1.66.1.
+SeaweedFS 4.59 · Postgres 17.12 · Polaris 1.9.1 · Trino 484 · Spark 4.1.4 with Iceberg 1.12.0 · DuckDB 2.0.1 · dbt-core 1.12.8 with dbt-trino 1.12.0 · dbt-metricflow 0.16.0 · Superset 6.1.0 · Ontop 5.5.0 · pySHACL 0.40.2 · rdflib 7.6.0 · OpenMetadata 2.1.2 · Elasticsearch 9.3.0 · openai (Python) 3.76.1 · Playwright 1.66.1. Databricks: dbt-databricks 1.13.2 · databricks-sql-connector 4.9.0 · databricks-sdk 0.157.0 · Databricks CLI 1.33.0 · Databricks JDBC 3.5.0.
