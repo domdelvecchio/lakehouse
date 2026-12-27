@@ -2,7 +2,7 @@ version: 2
 
 sources:
   - name: bronze
-    database: lake_engineer
+    database: "{{ target.database }}"   # lake_engineer locally, the lakehouse catalog on Databricks
     schema: bronze
     description: Olist CSVs loaded as-is by ingest/load_bronze.py. Every column is text.
     tables:

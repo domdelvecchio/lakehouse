@@ -4,7 +4,7 @@ seeds:
   - name: brazil_states
     description: The 27 Brazilian federative units and the IBGE macro-region each belongs to.
     config:
-      column_types: { state_code: varchar, state_name: varchar, region_name: varchar }
+      column_types: { state_code: "{{ 'string' if target.type == 'databricks' else 'varchar' }}", state_name: "{{ 'string' if target.type == 'databricks' else 'varchar' }}", region_name: "{{ 'string' if target.type == 'databricks' else 'varchar' }}" }
     columns:
       - name: state_code
         data_tests: [unique, not_null]
@@ -17,7 +17,7 @@ seeds:
   - name: category_translation_additions
     description: English names for the two product categories missing from Olist's translation table.
     config:
-      column_types: { product_category_name: varchar, product_category_name_english: varchar }
+      column_types: { product_category_name: "{{ 'string' if target.type == 'databricks' else 'varchar' }}", product_category_name_english: "{{ 'string' if target.type == 'databricks' else 'varchar' }}" }
     columns:
       - name: product_category_name
         data_tests: [unique, not_null]

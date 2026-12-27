@@ -468,11 +468,42 @@ The local lab stays as it is. Databricks is a second target, driven by `just dat
 - [databricks/databricks.yml](../databricks/databricks.yml) is a Databricks Asset Bundle with one job, `lakehouse`, deployed in development mode. Its `bronze` task runs [ingest/load_bronze.py](../ingest/load_bronze.py) on serverless compute with `--raw /Volumes/lakehouse/raw/olist --namespace lakehouse.bronze`. The script and its row-count check are the same ones used locally.
 - `just databricks-bronze` deploys and runs that task. It loads all nine tables, and every row count matches the csv-module count and the local bronze.
 
+### dbt
+
+One dbt project builds both platforms. The `databricks` target in [dbt/profiles.yml](../dbt/profiles.yml) uses the token, and the recipe looks up the warehouse's HTTP path. Databricks runs write to `dbt/target-databricks/`, so the local manifest that MetricFlow and the experiment read stays untouched.
+
+| Difference | Trino (local) | Databricks | Where |
+| --- | --- | --- | --- |
+| Timestamp without time zone | `timestamp(6)` | `timestamp_ntz` (Databricks' plain `timestamp` has a zone) | `timestamp_type()` in [macros/portability.sql](../dbt/macros/portability.sql) |
+| Calendar for the time spine | `unnest(sequence(...)) as t(d)` | `explode(sequence(...))` | `days_between()` in the same file |
+| String type in seeds | `varchar` | `string` | `target.type` switch in [seeds.yml](../dbt/seeds/seeds.yml) |
+| Composite-key tests | `cast(... as varchar)` | no length-free `varchar` | generic test `unique_combination` in [macros/tests.sql](../dbt/macros/tests.sql), the same on both |
+| Source catalog | `lake_engineer` | `lakehouse` | `{{ target.database }}` in [sources.yml](../dbt/models/sources.yml) |
+| Iceberg tables | the catalog is Iceberg | `table_format: iceberg` plus the `use_managed_iceberg` flag | [dbt_project.yml](../dbt/dbt_project.yml) |
+
+The rest of the SQL (`count_if`, `nullif`, window functions, `decimal`, `double`) runs unchanged on both. `just dbt-databricks build` gives the same result as the local build: 99 pass plus the known warning (8 delivered orders without a delivery date).
+
+The bundle's `dbt` task runs `dbt build` in the workspace after `bronze`, on the SQL warehouse, with a profile the job generates. `just databricks-run` runs both tasks; the whole job takes about 3.5 minutes.
+
+### Check
+
+`just databricks-check` ([scripts/databricks/check.py](../scripts/databricks/check.py)) compares Databricks with the local lakehouse:
+- row counts of all 20 tables dbt builds;
+- in gold, the sum of every numeric column and the earliest and latest value of every timestamp (58 aggregates);
+- the 8 reference values;
+- the format of every model on Databricks, which must be managed Iceberg.
+
+All pass.
+
 ### Findings
 
 - The Unity Catalog tables API reports `data_source_format: DELTA` for managed Iceberg tables, including ones created with SQL `USING ICEBERG`. `DESCRIBE EXTENDED` gives the provider as `iceberg`, and Unity Catalog's Iceberg REST catalog (`/api/2.1/unity-catalog/iceberg-rest`) serves the tables as Iceberg format version 2. Check the provider, not the API field.
 - dbt-databricks 1.13 caps its Databricks libraries: databricks-sdk below 0.158 and databricks-sql-connector below 4.9.1. [compose/versions.env](../compose/versions.env) pins the newest releases inside those caps.
 - A metric view's `source:` must be quoted in the YAML when it contains backticks.
+- dbt-trino does not ignore `table_format`: it turns it into a `type` table property, and the Iceberg catalog rejects that. The setting is therefore `iceberg` on Databricks and empty on Trino.
+- dbt-databricks allows Iceberg only for tables, incrementals and snapshots, so the two seeds are Delta on Databricks.
+- Jinja inside a generic test's `column_name` argument is not rendered, which is why the composite-key tests became `unique_combination`.
+- Bundle sync does not apply `.gitignore` to paths outside the bundle folder; [databricks.yml](../databricks/databricks.yml) excludes dbt's `target/`, `target-databricks/` and `logs/` explicitly.
 
 ## Open items for later phases
 

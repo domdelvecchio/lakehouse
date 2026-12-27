@@ -162,6 +162,14 @@ databricks-day-one:
 databricks-upload:
     {{core}} exec -T tools python scripts/databricks/upload.py
 
+# Phase 7: run dbt against Databricks (target databricks, output in dbt/target-databricks), e.g. `just dbt-databricks build`
+dbt-databricks *args:
+    $p = {{core}} exec -T tools python scripts/databricks/http_path.py; if ($LASTEXITCODE -ne 0) { exit 1 }; {{core}} exec -T -e DATABRICKS_HTTP_PATH=$p -w /work/dbt tools dbt {{args}} --target databricks --target-path target-databricks
+
+# Phase 7 check: Databricks holds the same data as the local lakehouse (row counts, gold sums, reference values, Iceberg)
+databricks-check:
+    {{core}} exec -T tools python scripts/databricks/check.py
+
 # Phase 7: run the Databricks CLI in the tools container, e.g. `just databricks bundle summary`
 databricks *args:
     {{core}} exec -T -w /work/databricks tools databricks {{args}}
@@ -169,6 +177,10 @@ databricks *args:
 # Phase 7: deploy the bundle (databricks/databricks.yml) to the workspace
 databricks-deploy:
     {{core}} exec -T -w /work/databricks tools databricks bundle deploy
+
+# Phase 7: deploy, then run the whole job in the workspace (bronze, then dbt build on the SQL warehouse)
+databricks-run: databricks-deploy
+    {{core}} exec -T -w /work/databricks tools databricks bundle run lakehouse
 
 # Phase 7: deploy, then run the job's bronze task (the CSVs on the volume into lakehouse.bronze)
 databricks-bronze: databricks-deploy

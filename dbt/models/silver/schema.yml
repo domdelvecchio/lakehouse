@@ -38,7 +38,7 @@ models:
     description: Typed order item lines.
     data_tests:
       - row_count_equals: { arguments: { compare_to: "source('bronze', 'order_items')" } }
-      - unique: { arguments: { column_name: "order_id || '-' || cast(order_item_id as varchar)" } }
+      - unique_combination: { arguments: { columns: [order_id, order_item_id] } }
     columns:
       - name: order_id
         data_tests:
@@ -58,7 +58,7 @@ models:
     description: Typed payments. Several per order are possible.
     data_tests:
       - row_count_equals: { arguments: { compare_to: "source('bronze', 'order_payments')" } }
-      - unique: { arguments: { column_name: "order_id || '-' || cast(payment_sequential as varchar)" } }
+      - unique_combination: { arguments: { columns: [order_id, payment_sequential] } }
     columns:
       - name: order_id
         data_tests:

@@ -8,11 +8,23 @@ variables:
   catalog:
     description: Unity Catalog catalog the port writes to
     default: lakehouse
+  warehouse_id:
+    description: The SQL warehouse dbt runs on (Free Edition has one)
+    lookup:
+      warehouse: Serverless Starter Warehouse
 
 # The bundle lives in databricks/; the code it runs lives next to it in the repository.
 sync:
   paths:
     - ../ingest
+    - ../dbt
+  # .gitignore is not applied to paths outside the bundle folder, so dbt's output is excluded here.
+  exclude:
+    - ../dbt/target/**
+    - ../dbt/target-databricks/**
+    - ../dbt/logs/**
+    - ../dbt/.user.yml
+    - "**/__pycache__/**"
 
 targets:
   # The workspace comes from DATABRICKS_HOST and DATABRICKS_TOKEN in the environment.
@@ -35,7 +47,24 @@ resources:
               - /Volumes/${var.catalog}/raw/olist
               - --namespace
               - ${var.catalog}.bronze
+        - task_key: dbt
+          description: Build silver, gold and semantic with dbt on the SQL warehouse (dbt/)
+          depends_on:
+            - task_key: bronze
+          environment_key: dbt
+          dbt_task:
+            project_directory: ../dbt
+            warehouse_id: ${var.warehouse_id}
+            catalog: ${var.catalog}
+            schema: silver
+            commands:
+              - dbt build
       environments:
         - environment_key: default
           spec:
             environment_version: "4"
+        - environment_key: dbt
+          spec:
+            environment_version: "4"
+            dependencies:
+              - dbt-databricks==1.13.2

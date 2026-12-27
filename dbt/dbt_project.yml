@@ -12,11 +12,15 @@ clean-targets: [target, logs]
 
 flags:
   require_certificate_validation: true   # silences dbt-trino's legacy SSL warning (we use plain HTTP)
+  use_managed_iceberg: true              # dbt-databricks: table_format iceberg means managed Iceberg, not UniForm
 
 models:
   olist:
     +materialized: table
-    +on_table_exists: replace      # CREATE OR REPLACE TABLE on Iceberg
+    +on_table_exists: replace      # dbt-trino: CREATE OR REPLACE TABLE on Iceberg
+    # dbt-databricks: Unity Catalog managed Iceberg. Empty on Trino, where dbt-trino would turn it into a
+    # 'type' table property that the Iceberg catalog rejects (the catalog is Iceberg already).
+    +table_format: "{{ 'iceberg' if target.type == 'databricks' else '' }}"
     silver:
       +schema: silver
     gold:
@@ -26,4 +30,4 @@ models:
 
 seeds:
   olist:
-    +schema: silver
+    +schema: silver   # On Databricks seeds are Delta: dbt-databricks allows Iceberg only for tables, incrementals, snapshots
