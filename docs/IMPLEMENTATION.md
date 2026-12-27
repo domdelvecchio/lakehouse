@@ -446,5 +446,6 @@ The experiment needs `just up-ontology` (Ontop) and `OPENROUTER_API_KEY` in `.en
 ## Open items for later phases
 
 - Phase 6:
-  - The project owner writes the 10 questions; Claude drafts the gold SQL and the owner checks it.
+  - The 10 questions and their gold SQL are in [experiment/questions.yaml](../experiment/questions.yaml) (4 trap, 2 metric, 4 entity), awaiting the owner's check of the gold answers (`just experiment-gold`).
+  - Scorer additions for them: month labels match in any common form, an extra row with value 0 is ignored, and tolerance can be set per question (q02, q05, q07, with reasons in their notes).
   - Tag the layers `layers-v1` before the first real run.

@@ -8,11 +8,13 @@ A number is correct within the question's relative tolerance (default 0.5%); whe
 value is a whole number and `exact_counts` holds (default), it must match exactly.
 A labelled answer is correct when it has the same labels (compared case-, accent- and
 punctuation-insensitively, and through the SKOS vocabularies, so "South" matches "Sul" and
-"São Paulo" matches "SP") and every value is correct. A missing answer is wrong.
+"São Paulo" matches "SP"; a month matches in any common form, "2017-07" = "July 2017") and
+every value is correct. Extra rows with value 0 are ignored. A missing answer is wrong.
 """
 import functools
 import json
 import math
+import re
 import unicodedata
 from pathlib import Path
 
@@ -57,7 +59,36 @@ def _synonyms() -> dict[str, str]:
     return {k: next(iter(v)) for k, v in seen.items() if len(v) == 1}
 
 
+MONTHS = {m: i for i, names in enumerate(
+    [("jan", "january", "janeiro"), ("feb", "february", "fev", "fevereiro"), ("mar", "march", "marco"),
+     ("apr", "april", "abr", "abril"), ("may", "mai", "maio"), ("jun", "june", "junho"),
+     ("jul", "july", "julho"), ("aug", "august", "ago", "agosto"), ("sep", "sept", "september", "set", "setembro"),
+     ("oct", "october", "out", "outubro"), ("nov", "november", "novembro"), ("dec", "december", "dez", "dezembro")],
+    start=1) for m in names}
+
+
+def _month(text: str) -> str | None:
+    """A label that names a month, in any common form, as 'month:YYYY-MM'; otherwise None.
+
+    2017-07, 2017-07-01, 2017-07-01 00:00:00, 2017/07, 07/2017, July 2017, Jul-2017, 2017 July.
+    """
+    t = str(text).strip().lower()
+    if m := re.fullmatch(r"(\d{4})[-/.](\d{1,2})(?:[-/.]\d{1,2})?(?:[ t]\d{2}:\d{2}(?::\d{2})?(?:\.\d+)?)?", t):
+        year, month = int(m[1]), int(m[2])
+    elif m := re.fullmatch(r"(\d{1,2})[-/.](\d{4})", t):
+        year, month = int(m[2]), int(m[1])
+    elif m := re.fullmatch(r"([a-z]+)\.?[ ,\-/]*(\d{4})", t):
+        year, month = int(m[2]), MONTHS.get(m[1], 0)
+    elif m := re.fullmatch(r"(\d{4})[ ,\-/]*([a-z]+)", t):
+        year, month = int(m[1]), MONTHS.get(m[2], 0)
+    else:
+        return None
+    return f"month:{year:04d}-{month:02d}" if 1 <= month <= 12 else None
+
+
 def _label(text: str) -> str:
+    if month := _month(text):
+        return month
     key = _plain(text)
     return _synonyms().get(key, key)
 
@@ -73,6 +104,13 @@ def _close(got, want: float, tolerance: float, exact_counts: bool) -> bool:
     return abs(got - want) / abs(want) <= tolerance
 
 
+def _is_zero(value) -> bool:
+    try:
+        return float(value) == 0.0
+    except (TypeError, ValueError):
+        return False
+
+
 def score(answer: dict | None, gold: dict, question: dict) -> bool:
     if not answer:
         return False
@@ -85,6 +123,8 @@ def score(answer: dict | None, gold: dict, question: dict) -> bool:
         return _close(value, gold["value"], tol, exact)
     want = {_label(r["label"]): r["value"] for r in gold["rows"]}
     got = {_label(r.get("label", "")): r.get("value") for r in answer.get("rows") or []}
+    # A row the gold answer lacks is fine if its value is zero (e.g. a month with no sales listed as 0).
+    got = {k: v for k, v in got.items() if k in want or not _is_zero(v)}
     return set(got) == set(want) and all(_close(got[k], v, tol, exact) for k, v in want.items())
 
 

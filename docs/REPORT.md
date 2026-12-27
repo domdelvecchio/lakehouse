@@ -1,6 +1,6 @@
 # Local lakehouse lab: project report
 
-**Status:** phases 1 to 5 built and checked; phase 6 (AI experiment) harness built, question set in preparation. This report is updated as the experiment runs.
+**Status:** phases 1 to 5 built and checked; phase 6 (AI experiment) harness and question set ready, runs pending. This report is updated as the experiment runs.
 **Last updated:** 2026-12-26 · Domenico Del Vecchio
 
 This report is meant to be read on its own: it explains what the lab is for, how it is built, what data it holds and how it is checked, without needing the plan ([PLAN.md](PLAN.md)) or the build log ([IMPLEMENTATION.md](IMPLEMENTATION.md)). Diagrams are written in Mermaid; they render on GitHub and GitLab, and in VS Code with a Mermaid preview extension. Screenshots are taken from the running lab by `just report-screenshots`.
@@ -776,13 +776,22 @@ sequenceDiagram
 
 ### Questions
 
-10 questions, written by the project owner as a real user would ask them, with gold SQL drafted by Claude and checked by the owner:
+The 10 questions ([experiment/questions.yaml](../experiment/questions.yaml)) were written by the project owner as a real user would ask them. Their wording was tightened only where a question had several right answers that no business definition decides: where a delivery time starts, the unit, how many is "top", what "most sold" counts. The business terms (revenue, sale, customer, late, repeat customer) are left in plain words, because they are the traps under test. The gold SQL was drafted by Claude and checked by the owner.
 
-- about 4 **trap** questions, touching the four traps above;
-- 3 **metric** questions (a number over a time, place or category);
-- 3 **entity and relationship** questions (how customers, sellers, products and orders connect).
+| # | Kind | Question | Gold answer | What a wrong reading gives |
+| --- | --- | --- | --- | --- |
+| q01 | trap | Who are the top 10 customers by revenue? Give each one's revenue. | 10 people, 13,440.00 down to 4,400.00 | Payments: 1 person different, every amount higher |
+| q02 | metric | What is the average delivery time, in days from purchase to delivery to the customer, for each customer region? | Norte 22.59 … Sudeste 10.75 | Control question: no layer defines it |
+| q03 | trap | What is the revenue for each customer region? | Sudeste 8,650,035.74 … Norte 327,193.85 | Payments or freight: up to 17% higher |
+| q04 | entity | What are the top 10 products by revenue? | 63,560.00 down to 37,104.30 | All statuses or payments change the list |
+| q05 | trap | What share of orders were delivered late, for each customer region? Give percentages. | Nordeste 12.71% … Sul 5.90% | Timestamps: 15–23% higher |
+| q06 | trap | How many customers have bought from us more than once? | 2,801 | `customer_id`: 0; any status: 2,997 |
+| q07 | entity | How many delivered orders include at least one item from a seller in the same region as the customer? | 60,140 | All sellers: 59,871; any status: 61,524 |
+| q08 | metric | Take the product with the most units sold. How many units of it were sold in each month? | 13 months, 2017-07 to 2018-08, peak 121 in 2018-01 | Most revenue instead of units: another product |
+| q09 | entity | How many delivered orders have no payment recorded? | 1 | Underpaid orders: 41 |
+| q10 | entity | What is the average review score of orders delivered late, compared with orders delivered on time? | late 2.27, on time 4.29 | Timestamps: late 2.57 |
 
-Each question is asked 3 times per condition, to measure consistency: 90 conversations per model.
+Four questions are traps, two are metric questions and four are about entities and relationships. Each question is asked 3 times per condition, to measure consistency: 90 conversations per model.
 
 **Fairness.** The question set is not frozen in advance. Instead, the business definitions were fixed before the layers were built, and the layers are tagged in Git (`layers-v1`) before the first real run. If a run reveals a gap and the layers are improved, that is a new tagged version with its own results.
 
@@ -790,7 +799,8 @@ Each question is asked 3 times per condition, to measure consistency: 90 convers
 
 - Each question's gold SQL runs as the engineer.
 - Counts must match exactly; amounts must be within 0.5%.
-- A list answer (for example one value per region) must have the same labels and every value right. Labels are compared ignoring case and accents, and through the SKOS vocabularies, so "South", "Sul" and "SUL" are the same region, and "SP" matches "São Paulo".
+- A list answer (for example one value per region) must have the same labels and every value right. Labels are compared ignoring case and accents, and through the SKOS vocabularies, so "South", "Sul" and "SUL" are the same region, and "SP" matches "São Paulo". Months match in any common form ("2017-07", "July 2017", "07/2017"), and an extra row with value 0 is ignored.
+- Three questions have their own tolerance, where two readings are equally reasonable and no definition decides between them: q02 and q05 at 1%, and q07 at 0.1% for counts. Each question's notes record the reason.
 - Reported per model and condition: **accuracy** (share of correct runs), **majority-correct questions** (right in at least 2 of 3 repeats), **consistency** (share of questions whose 3 repeats gave the same answer), median tool calls, cost and time.
 
 ### Models
