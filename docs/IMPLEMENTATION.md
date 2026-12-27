@@ -534,9 +534,26 @@ The local roles become one service principal each, with Unity Catalog grants ([s
 - Service principals log in with OAuth secrets that are created when needed, with a lifetime: an hour for the checks, 7 days for Ontop. Expired and surplus secrets are deleted, so no role secret is kept in `.env`.
 - `just databricks-access-check` ([access_check.py](../scripts/databricks/access_check.py)) has each role read one table of every schema, including the volume in `raw`, and try to write. The result is 22/22: each role reads its own schemas, is refused everywhere else and cannot write. bi reads GMV through `mv_order_items` without access to gold, because a metric view runs with its owner's rights. That matches the local `lake_bi`, which reads only the metric tables.
 
-### Check
+### Genie (optional)
 
-`just databricks-check`
+[scripts/databricks/genie.py](../scripts/databricks/genie.py) (`just databricks-genie`) creates or updates the Genie space "Olist lakehouse (metric views)" through the Genie API. The space is defined in code, like everything else.
+- The data is the five metric views and nothing else, the counterpart of the experiment's condition B.
+- Its single text instruction is generated, in three parts:
+  - from the semantic manifest: answer with the measures, which carry the definitions;
+  - also from the manifest: `average_order_value` spelled out as MetricFlow defines it, since no metric view can hold it;
+  - from the ontology's SKOS vocabulary: the data's Portuguese region names with their English labels.
+- `just databricks-genie-check [--repeats N]` asks six reference questions through the conversation API and compares the first value of each answer with the reference value.
+
+| Space | Total revenue, sales, late deliveries, repeat customers, average order value | Repeat customers in the South | Total |
+| --- | --- | --- | --- |
+| metric views only (`--no-vocab`) | 15/15 | 1/3: filtered `LIKE 'South%'` or `'%south%'`, found nothing | 16/18 |
+| metric views plus the region vocabulary | 15/15 | 3/3 | 18/18 |
+
+That is the experiment's pattern again, with a different model. The metrics layer settles the definitions: revenue, sales and lateness came out right every time, and so did average order value, computed across two views as the instruction says. A business word that differs from the stored value needs the ontology's vocabulary.
+
+Findings:
+- The Genie API takes the space as a serialised definition (format version 2), with at most one text instruction. Its `content` is a list of paragraphs.
+- A new space appears in `list_spaces` only after a short delay.
 
 ### Check
 

@@ -177,7 +177,7 @@ Each layer has a Databricks counterpart. Phase 7 built the ones marked as done o
 | Ontology | OWL/SKOS/SHACL + Ontop | Same files; Ontop over the SQL warehouse | done, files unchanged |
 | Access | Polaris grants, Trino users | Unity Catalog grants, service principals | done |
 | Discovery | OpenMetadata | Unity Catalog lineage; Purview in Azure | not ported |
-| Consumers | Superset, AI harness | AI/BI dashboards, Genie, same harness | not ported |
+| Consumers | Superset, AI harness | AI/BI dashboards, Genie, same harness | Genie over the metric views |
 
 ---
 
@@ -951,7 +951,25 @@ In numbers: of about 900 lines of dbt models and YAML, 9 lines of SQL and 7 line
 
   15 of the 16 metrics fit. `average_order_value` (GMV divided by delivered orders) combines two semantic models, so it stays in MetricFlow and in the metric tables. It isn't written a second way.
 - **Groups.** Free Edition's workspace groups cannot receive Unity Catalog grants, so each role is a service principal of its own. The service principals log in with short-lived OAuth secrets, created when needed, so no role password is stored.
-- **Not ported:** Superset, OpenMetadata and the AI experiment. Unity Catalog has its own lineage and discovery, Databricks has its own dashboards and Genie, and the experiment's result does not depend on the platform.
+- **Not ported:** Superset, OpenMetadata and the AI experiment harness. Unity Catalog has its own lineage and discovery, and Databricks has its own dashboards. Genie stands in for the experiment, below.
+
+### Genie: Databricks' own AI over the metric views
+
+Genie is Databricks' built-in assistant that answers business questions in SQL. The lab creates a Genie space in code (`just databricks-genie`):
+- **Data:** the five metric views and nothing else, like the experiment's condition B.
+- **Instructions:** one generated text with three parts:
+  - from the metrics layer: use the measures;
+  - also from the metrics layer: how to compute average order value across two views;
+  - from the ontology's vocabulary: region names are Portuguese.
+
+`just databricks-genie-check` asks six reference questions three times each:
+
+| Genie space | Revenue, sales, late deliveries, repeat customers, average order value | Repeat customers in the South | Total |
+| --- | --- | --- | --- |
+| Metric views only | 15/15 | 1/3 (filtered on "South", but the data says "Sul") | 16/18 |
+| Metric views plus the region vocabulary | 15/15 | 3/3 | 18/18 |
+
+It is the experiment's finding again, with a different AI. The metrics layer settles the definitions: revenue, sales and lateness came out right every time. But a business word that differs from the stored value ("South" for `Sul`) needs the vocabulary from the ontology.
 
 ### Does Databricks hold the same lakehouse?
 
@@ -1010,6 +1028,7 @@ Requirements: Docker Desktop, [`just`](https://just.systems), about 8 GB of free
 | Databricks: job (bronze, dbt, metric views) | `just databricks-run` |
 | Databricks: metric tables, Ontop | `just databricks-metrics`, `just databricks-ontop` |
 | Databricks: checks | `just databricks-check`, `just databricks-access-check`, `just databricks-ontology-check` |
+| Databricks: Genie space, and its questions | `just databricks-genie`, `just databricks-genie-check --repeats 3` |
 | Stop (keep data) / delete everything | `just down` / `just nuke` |
 
 Logins: Superset `admin`, OpenMetadata `admin@open-metadata.org`, passwords in `.env`.
@@ -1019,7 +1038,7 @@ Logins: Superset `admin`, OpenMetadata `admin@open-metadata.org`, passwords in `
 ## 19. What comes next
 
 1. **Phase 6, the experiment:** done for the small model (section 15). The strong model is not run, to save cost.
-2. **Phase 7, Databricks bridge:** done (section 16). Optional next step: a Genie space over the metric views.
+2. **Phase 7, Databricks bridge:** done (section 16), including a Genie space over the metric views.
 3. **Phase 8, Kubernetes:** move the stack to k3d with Helm charts where they exist; phases 2 to 6 must still pass.
 
 ---

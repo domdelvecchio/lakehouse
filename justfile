@@ -190,6 +190,14 @@ databricks-ontop:
 databricks-ontology-check:
     {{core}} exec -T tools python scripts/ontology/check.py --endpoint http://ontop-databricks:8080/sparql
 
+# Phase 7 (optional): a Genie space over the metric views, with instructions generated from the semantic models
+databricks-genie:
+    {{core}} exec -T tools python scripts/databricks/genie.py
+
+# Phase 7 (optional): ask the Genie space the reference questions and compare its answers, e.g. `just databricks-genie-check --repeats 3`
+databricks-genie-check *args:
+    {{core}} exec -T tools python scripts/databricks/genie.py --ask {{args}}
+
 # Phase 7 check: Databricks holds the same data as the local lakehouse (row counts, gold sums, reference values, Iceberg)
 databricks-check:
     {{core}} exec -T tools python scripts/databricks/check.py
