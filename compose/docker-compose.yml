@@ -238,6 +238,7 @@ services:
       - ../semantic:/work/semantic   # rw: the Ossie export (just semantic)
       - ../ontology:/work/ontology   # rw: generated vocabularies, metrics.ttl, build/ (just ontology)
       - ../experiment:/work/experiment   # rw: AI experiment questions, contexts, transcripts
+      - ../databricks:/work/databricks   # rw: the Databricks bundle keeps its deploy state in .databricks/
       - trino-auth:/run/trino-auth:ro
       - polaris-creds:/run/polaris-creds:ro
     mem_limit: 2g

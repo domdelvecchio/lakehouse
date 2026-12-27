@@ -158,6 +158,22 @@ experiment-report *args:
 databricks-day-one:
     {{core}} exec -T tools python scripts/databricks/day_one.py
 
+# Phase 7: create the lakehouse catalog and schemas, upload the Olist CSVs to its volume (after `just download`)
+databricks-upload:
+    {{core}} exec -T tools python scripts/databricks/upload.py
+
+# Phase 7: run the Databricks CLI in the tools container, e.g. `just databricks bundle summary`
+databricks *args:
+    {{core}} exec -T -w /work/databricks tools databricks {{args}}
+
+# Phase 7: deploy the bundle (databricks/databricks.yml) to the workspace
+databricks-deploy:
+    {{core}} exec -T -w /work/databricks tools databricks bundle deploy
+
+# Phase 7: deploy, then run the job's bronze task (the CSVs on the volume into lakehouse.bronze)
+databricks-bronze: databricks-deploy
+    {{core}} exec -T -w /work/databricks tools databricks bundle run lakehouse --only bronze
+
 # Report: capture OpenMetadata and Superset screenshots into docs/report/img (needs up-gov and up-semantic)
 report-screenshots *names:
     {{dc}} --profile report run --rm --build screenshots python /work/report/screenshots.py {{names}}

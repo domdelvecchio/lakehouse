@@ -1,0 +1,41 @@
+# Phase 7: the lakehouse on Databricks Free Edition, as a Databricks Asset Bundle.
+# Deploy and run from the tools container: just databricks-deploy, just databricks-bronze.
+# The job grows task by task: bronze now; dbt build and the metric views follow.
+bundle:
+  name: lakehouse
+
+variables:
+  catalog:
+    description: Unity Catalog catalog the port writes to
+    default: lakehouse
+
+# The bundle lives in databricks/; the code it runs lives next to it in the repository.
+sync:
+  paths:
+    - ../ingest
+
+targets:
+  # The workspace comes from DATABRICKS_HOST and DATABRICKS_TOKEN in the environment.
+  free:
+    mode: development
+    default: true
+
+resources:
+  jobs:
+    lakehouse:
+      name: lakehouse
+      tasks:
+        - task_key: bronze
+          description: Load the Olist CSVs from the volume into bronze Iceberg tables (ingest/load_bronze.py)
+          environment_key: default
+          spark_python_task:
+            python_file: ../ingest/load_bronze.py
+            parameters:
+              - --raw
+              - /Volumes/${var.catalog}/raw/olist
+              - --namespace
+              - ${var.catalog}.bronze
+      environments:
+        - environment_key: default
+          spec:
+            environment_version: "4"

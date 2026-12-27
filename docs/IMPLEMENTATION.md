@@ -444,6 +444,36 @@ The experiment needs `just up-ontology` (Ontop) and `OPENROUTER_API_KEY` in `.en
 - Gold stores region names in Portuguese (`Sul`), while the ontology's SKOS labels are English and Portuguese. That is why labels are matched through the vocabularies.
 - The ontology summary called the geography prefix `geo1:` (rdflib's name for it) and never declared `cat:` or `geo:`. The C context now declares both, as `geo:`.
 
+## Phase 7: Databricks Free Edition
+
+The local lab stays as it is. Databricks is a second target, driven by `just databricks-…` recipes from the tools container with `DATABRICKS_HOST` and `DATABRICKS_TOKEN` from `.env`. Shared code takes its location as parameters, and the local values are the defaults.
+
+### Day-one check
+
+`just databricks-day-one` ([scripts/databricks/day_one.py](../scripts/databricks/day_one.py)) tests what Free Edition allows before the port relies on it. All 8 checks pass, so every step can take its preferred path:
+
+| Check | Result | Path |
+| --- | --- | --- |
+| Token login | ok | dbt and the scripts run from the laptop with a personal access token |
+| SQL warehouse | Serverless Starter Warehouse, 2X-Small, DBSQL 2026.49 | All SQL runs on this one warehouse |
+| Create a catalog | ok | Own `lakehouse` catalog, not the default `workspace` |
+| Managed Iceberg | ok (Delta also works) | Managed Iceberg, the same table format as the local lake |
+| Metric view | YAML version 1.1, queried with `measure()` | Metric views generated from the MetricFlow metrics |
+| Volume upload, `read_files` | ok | The CSVs are uploaded to a volume |
+| Git folder | cloned the public repo | Kept at `/Workspace/Users/<user>/lakehouse` |
+
+### Bronze
+
+- `just databricks-upload` ([scripts/databricks/upload.py](../scripts/databricks/upload.py)) creates the `lakehouse` catalog with schemas raw, bronze, silver, gold, semantic and metrics. It uploads the nine CSVs to the volume `lakehouse.raw.olist` and checks each size against the checksum manifest. A file already there at the right size is skipped.
+- [databricks/databricks.yml](../databricks/databricks.yml) is a Databricks Asset Bundle with one job, `lakehouse`, deployed in development mode. Its `bronze` task runs [ingest/load_bronze.py](../ingest/load_bronze.py) on serverless compute with `--raw /Volumes/lakehouse/raw/olist --namespace lakehouse.bronze`. The script and its row-count check are the same ones used locally.
+- `just databricks-bronze` deploys and runs that task. It loads all nine tables, and every row count matches the csv-module count and the local bronze.
+
+### Findings
+
+- The Unity Catalog tables API reports `data_source_format: DELTA` for managed Iceberg tables, including ones created with SQL `USING ICEBERG`. `DESCRIBE EXTENDED` gives the provider as `iceberg`, and Unity Catalog's Iceberg REST catalog (`/api/2.1/unity-catalog/iceberg-rest`) serves the tables as Iceberg format version 2. Check the provider, not the API field.
+- dbt-databricks 1.13 caps its Databricks libraries: databricks-sdk below 0.158 and databricks-sql-connector below 4.9.1. [compose/versions.env](../compose/versions.env) pins the newest releases inside those caps.
+- A metric view's `source:` must be quoted in the YAML when it contains backticks.
+
 ## Open items for later phases
 
 - Phase 6:
