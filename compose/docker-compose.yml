@@ -28,6 +28,10 @@ x-tools-build: &tools-build
     PYSHACL_VERSION: ${PYSHACL_VERSION}
     RDFLIB_VERSION: ${RDFLIB_VERSION}
     OPENAI_PY_VERSION: ${OPENAI_PY_VERSION}
+    DBT_DATABRICKS_VERSION: ${DBT_DATABRICKS_VERSION}
+    DATABRICKS_SQL_VERSION: ${DATABRICKS_SQL_VERSION}
+    DATABRICKS_SDK_VERSION: ${DATABRICKS_SDK_VERSION}
+    DATABRICKS_CLI_VERSION: ${DATABRICKS_CLI_VERSION}
 
 services:
   # ---------- storage ----------
@@ -224,6 +228,8 @@ services:
       TRINO_AI_PASSWORD: ${TRINO_AI_PASSWORD}
       SUPERSET_ADMIN_PASSWORD: ${SUPERSET_ADMIN_PASSWORD}
       OPENROUTER_API_KEY: ${OPENROUTER_API_KEY:-}
+      DATABRICKS_HOST: ${DATABRICKS_HOST:-}
+      DATABRICKS_TOKEN: ${DATABRICKS_TOKEN:-}
     volumes:
       - ../scripts:/work/scripts:ro
       - ../ingest:/work/ingest     # rw: download.py records the checksum manifest

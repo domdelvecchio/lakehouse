@@ -154,6 +154,10 @@ experiment-rescore batch *args:
 experiment-report *args:
     {{core}} exec -T tools python scripts/experiment/report.py {{args}}
 
+# Phase 7: what Databricks Free Edition allows (login, SQL, catalog, Iceberg, metric views, volume, Git folder)
+databricks-day-one:
+    {{core}} exec -T tools python scripts/databricks/day_one.py
+
 # Report: capture OpenMetadata and Superset screenshots into docs/report/img (needs up-gov and up-semantic)
 report-screenshots *names:
     {{dc}} --profile report run --rm --build screenshots python /work/report/screenshots.py {{names}}
