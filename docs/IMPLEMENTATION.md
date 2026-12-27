@@ -509,6 +509,16 @@ The business definitions stay in [dbt/models/semantic](../dbt/models/semantic). 
 
 Rerun `just databricks-metric-views` whenever the semantic models change.
 
+### Ontology
+
+Ontop 5.5 supports Databricks. It maps the driver class `com.databricks.client.jdbc.Driver` to its Spark SQL dialect (metadata provider, serialiser, functions, types). The Ontop image now carries Databricks' open-source JDBC driver (3.5.0, one jar) next to Trino's.
+
+- The new service `ontop-databricks` (profile `databricks`, http://localhost:8082/sparql) runs the same ontology, mapping, lenses and facts as `ontop`. Nothing in [ontology/](../ontology/) changed: the mapping SQL (`date()`, `WHERE`, plain columns) and the two-part lens names (`gold.fct_orders`) work as they are.
+- [compose/ontop/entrypoint.sh](../compose/ontop/entrypoint.sh) chooses the connection with `ONTOP_DB`. With `databricks`, it builds the JDBC URL from `DATABRICKS_HOST`, the warehouse HTTP path and catalog `lakehouse` (schema `gold`), and logs in with the token. Connection settings are in [ontology/ontop/databricks.properties](../ontology/ontop/databricks.properties).
+- `just databricks-ontop` looks up the warehouse's HTTP path and starts the service. `just databricks-ontology-check` runs [scripts/ontology/check.py](../scripts/ontology/check.py) against it with `--endpoint`.
+- The result is 9/9, the same as locally: the 7 SPARQL reference values, no SHACL violations, and only the known warning. The one-month SHACL sample has 258,189 triples on both platforms.
+- For now Ontop logs in to Databricks with the personal token, not as a read-only identity like the local `ontop` user. The grants step addresses this.
+
 ### Check
 
 `just databricks-check` ([scripts/databricks/check.py](../scripts/databricks/check.py)) compares Databricks with the local lakehouse:

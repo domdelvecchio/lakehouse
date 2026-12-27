@@ -8,7 +8,8 @@ and the data conforms to the SHACL shapes.
    pySHACL against shapes/olist-shapes.ttl. No violations are allowed; warnings must match
    EXPECTED_WARNINGS exactly.
 
-Run: just ontology-check
+Run: just ontology-check; on Databricks (phase 7) just databricks-ontology-check, which passes
+--endpoint http://ontop-databricks:8080/sparql.
 """
 import re
 import sys
@@ -19,7 +20,7 @@ from pathlib import Path
 import requests
 
 ROOT = Path("/work/ontology")
-ENDPOINT = "http://ontop:8080/sparql"
+ENDPOINT = sys.argv[sys.argv.index("--endpoint") + 1] if "--endpoint" in sys.argv else "http://ontop:8080/sparql"
 # Known data issues reported as warnings, by shape: the 8 delivered orders without a delivery
 # date (dbt reports the same with a warning test).
 EXPECTED_WARNINGS = {"SaleDeliveryDateShape": 8}
@@ -41,7 +42,7 @@ def sparql(query: str):
 
 
 def queries() -> None:
-    print("SPARQL on Ontop (Trino as ontop, catalog lake_analyst)")
+    print(f"SPARQL on Ontop at {ENDPOINT}")
     for path in sorted((ROOT / "queries").glob("*.rq")):
         text = path.read_text(encoding="utf-8")
         expect = re.search(r"^# expect: (\S+)$", text, re.M)

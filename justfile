@@ -6,7 +6,7 @@ core := dc + " --profile core"
 gov := dc + " --profile core --profile governance"
 sem := dc + " --profile core --profile semantic"
 ont := dc + " --profile core --profile ontology"
-all := dc + " --profile core --profile governance --profile semantic --profile ontology --profile ingest"
+all := dc + " --profile core --profile governance --profile semantic --profile ontology --profile ingest --profile databricks"
 
 default:
     @just --list
@@ -173,6 +173,14 @@ databricks-metrics:
 # Phase 7: Unity Catalog metric views generated from the MetricFlow semantic models (lakehouse.metrics.mv_*)
 databricks-metric-views *args:
     {{core}} exec -T tools python scripts/semantic/metric_views.py {{args}}
+
+# Phase 7: (re)start Ontop over Databricks (SPARQL at http://localhost:8082/sparql), same ontology and mapping as `just ontology`
+databricks-ontop:
+    $env:DATABRICKS_HTTP_PATH = {{core}} exec -T tools python scripts/databricks/http_path.py; if ($LASTEXITCODE -ne 0) { exit 1 }; {{dc}} --profile databricks up -d --build --wait --force-recreate ontop-databricks
+
+# Phase 7: the ontology checks (SPARQL reference values, SHACL on a month) against Ontop over Databricks
+databricks-ontology-check:
+    {{core}} exec -T tools python scripts/ontology/check.py --endpoint http://ontop-databricks:8080/sparql
 
 # Phase 7 check: Databricks holds the same data as the local lakehouse (row counts, gold sums, reference values, Iceberg)
 databricks-check:

@@ -1,6 +1,6 @@
 # Local lakehouse lab. Run through the justfile, which loads versions.env and ../.env.
 # Profiles: core (phases 1-2), governance (phase 3: OpenMetadata), semantic (phase 4: Superset),
-# ontology (phase 5: Ontop).
+# ontology (phase 5: Ontop), databricks (phase 7: Ontop over Databricks).
 # ai comes later.
 name: lakehouse
 
@@ -384,12 +384,13 @@ services:
 
   # ---------- ontology (phase 5): Ontop SPARQL endpoint over Trino, http://localhost:8081/sparql ----------
   ontop:
-    build:
+    build: &ontop-build
       context: ./ontop
       args:
         ONTOP_TAG: ${ONTOP_TAG}
         TRINO_JDBC_VERSION: ${TRINO_JDBC_VERSION}
-    image: lakehouse/ontop:${ONTOP_TAG}-trino${TRINO_JDBC_VERSION}
+        DATABRICKS_JDBC_VERSION: ${DATABRICKS_JDBC_VERSION}
+    image: &ontop-image lakehouse/ontop:${ONTOP_TAG}-trino${TRINO_JDBC_VERSION}-databricks${DATABRICKS_JDBC_VERSION}
     depends_on:
       trino: { condition: service_healthy }
     entrypoint: ["/bin/sh", "/lab/entrypoint.sh"]
@@ -408,6 +409,30 @@ services:
       timeout: 5s
       retries: 60
     profiles: [ontology]
+
+  # ---------- phase 7: the same ontology, mapping and lenses over Databricks, http://localhost:8082/sparql ----------
+  # Started by `just databricks-ontop`, which looks up the warehouse's HTTP path.
+  ontop-databricks:
+    build: *ontop-build
+    image: *ontop-image
+    entrypoint: ["/bin/sh", "/lab/entrypoint.sh"]
+    environment:
+      ONTOP_DB: databricks
+      DATABRICKS_HOST: ${DATABRICKS_HOST:-}
+      DATABRICKS_TOKEN: ${DATABRICKS_TOKEN:-}
+      DATABRICKS_HTTP_PATH: ${DATABRICKS_HTTP_PATH:-}
+      ONTOP_JAVA_ARGS: -Xmx1g
+    volumes:
+      - ./ontop/entrypoint.sh:/lab/entrypoint.sh:ro
+      - ../ontology:/ontology:ro
+    ports: ["8082:8080"]
+    mem_limit: 1536m
+    healthcheck:
+      test: ["CMD", "/opt/ontop/healthcheck.sh"]
+      interval: 5s
+      timeout: 5s
+      retries: 120
+    profiles: [databricks]
 
 volumes:
   storage-data:
