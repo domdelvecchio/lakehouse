@@ -2,6 +2,9 @@
 .env
 kaggle.json
 
+# Local assistant settings
+.claude/
+
 # Data
 data/
 
