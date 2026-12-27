@@ -1,20 +1,20 @@
-"""Builds the metric tables in lake_engineer.metrics from MetricFlow-generated SQL.
+"""Builds the metric tables (schema metrics) from MetricFlow-generated SQL.
 
 Superset (6.x) cannot query MetricFlow, so each table below is one MetricFlow query
-(metrics x dimensions). `mf query --explain` writes the SQL, and Trino runs it as
-CREATE OR REPLACE TABLE as the engineer. The business definitions therefore come only
-from dbt/models/semantic, never from hand-written SQL.
+(metrics x dimensions). MetricFlow renders the SQL (mf_sql.py), and the platform runs it as
+CREATE OR REPLACE TABLE: Trino as the engineer in lake_engineer.metrics (local), or the
+Databricks SQL warehouse in lakehouse.metrics (phase 7, as managed Iceberg). The business
+definitions therefore come only from dbt/models/semantic, never from hand-written SQL.
 
 Ratio metrics are stored next to their numerator and denominator, so a BI tool can
 re-aggregate them correctly (sum the parts, then divide) instead of averaging ratios.
 
-Usage (tools container): python /work/scripts/semantic/metric_tables.py [table ...]
+Usage (tools container): python /work/scripts/semantic/metric_tables.py [--platform databricks] [table ...]
 """
-import re
-import subprocess
+import argparse
 import sys
 
-from lab import trino_cursor
+from mf_sql import query_sql
 
 SALES = ["gmv", "gmv_plus_freight", "payments_delivered", "orders_placed", "delivered_orders",
          "items_sold", "average_order_value", "late_deliveries", "late_delivery_rate"]
@@ -60,40 +60,58 @@ def column_name(dimension: str) -> str:
     return dimension.replace("__", "_")
 
 
-def explain(metrics: list[str], group_by: list[str]) -> str:
-    run = subprocess.run(
-        ["mf", "query", "--explain", "--metrics", ",".join(metrics), "--group-by", ",".join(group_by)],
-        cwd="/work/dbt", capture_output=True, text=True)
-    if run.returncode != 0 or "🔎 SQL" not in run.stdout:
-        sys.exit(f"mf query failed for {metrics} by {group_by}:\n{run.stdout[-3000:]}\n{run.stderr[-3000:]}")
-    sql = run.stdout.split("🔎 SQL", 1)[1].split("\n", 1)[1]   # drop the header line
-    return re.sub(r"\x1b\[[0-9;]*m", "", sql).strip()
+class Platform:
+    """Where the metric tables go: run(sql) returns rows, quote() makes a string literal."""
+
+    def __init__(self, name: str):
+        self.name = name
+        if name == "local":
+            from lab import trino_cursor
+            self._cur = trino_cursor("engineer")
+            self.schema, self.using = "metrics", ""
+        else:
+            sys.path.insert(0, "/work/scripts/databricks")
+            from workspace import CATALOG, Warehouse, client
+            self._wh = Warehouse(client())
+            self.schema, self.using = f"{CATALOG}.metrics", " using iceberg"
+
+    def run(self, sql: str):
+        if self.name == "local":
+            self._cur.execute(sql)
+            return self._cur.fetchall()
+        return self._wh.run(sql)
+
+    def quote(self, text: str) -> str:
+        if self.name == "local":   # Trino doubles a quote; Databricks escapes it with a backslash
+            return "'" + text.replace("'", "''") + "'"
+        return "'" + text.replace("\\", "\\\\").replace("'", "\\'") + "'"
 
 
-def build(cur, name: str) -> int:
+def build(platform: Platform, name: str) -> int:
     description, metrics, group_by = TABLES[name]
     select = [f"cast({d} as date) as {column_name(d)}" if d.startswith("metric_time__")
               else f"{d} as {column_name(d)}" for d in group_by] + metrics
     order = ", ".join(column_name(d) for d in group_by)
-    sql = (f"create or replace table metrics.{name} as\n"
-           f"select {', '.join(select)}\nfrom (\n{explain(metrics, group_by)}\n) mf\norder by {order}")
-    cur.execute(sql)
-    cur.fetchall()
+    table = f"{platform.schema}.{name}"
+    platform.run(f"create or replace table {table}{platform.using} as\n"
+                 f"select {', '.join(select)}\nfrom (\n{query_sql(platform.name, metrics, group_by)}\n) mf\norder by {order}")
     comment = f"{description} Generated from MetricFlow (dbt/models/semantic); do not edit."
-    cur.execute(f"comment on table metrics.{name} is '{comment.replace(chr(39), chr(39) * 2)}'")
-    cur.fetchall()
-    cur.execute(f"select count(*) from metrics.{name}")
-    return cur.fetchone()[0]
+    platform.run(f"comment on table {table} is {platform.quote(comment)}")
+    return platform.run(f"select count(*) from {table}")[0][0]
 
 
-def main(names: list[str]) -> None:
-    unknown = set(names) - set(TABLES)
+def main() -> None:
+    args = argparse.ArgumentParser()
+    args.add_argument("--platform", choices=["local", "databricks"], default="local")
+    args.add_argument("tables", nargs="*")
+    opts = args.parse_args()
+    unknown = set(opts.tables) - set(TABLES)
     if unknown:
         sys.exit(f"Unknown table(s): {', '.join(sorted(unknown))}. Known: {', '.join(TABLES)}")
-    cur = trino_cursor("engineer")
-    for name in names or TABLES:
-        print(f"metrics.{name:32} {build(cur, name):>6} rows")
+    platform = Platform(opts.platform)
+    for name in opts.tables or TABLES:
+        print(f"{platform.schema}.{name:32} {build(platform, name):>6} rows")
 
 
 if __name__ == "__main__":
-    main(sys.argv[1:])
+    main()

@@ -7,7 +7,11 @@ Compares, Trino (local, user engineer) against the Databricks SQL warehouse:
      so Databricks must use timestamp_ntz)
   3. the reference values (docs/IMPLEMENTATION.md, Business definitions), computed from gold
   4. every dbt model on Databricks is a managed Iceberg table (seeds are Delta)
-Needs the local stack (`just up`, after `just pipeline`) and `just dbt-databricks build`.
+  5. the metric tables (schema metrics): row counts and the sum of every numeric column
+  6. the metric views: the reference values through measure(), and three metrics by the
+     customer's region against MetricFlow on the local lab (tests the views' joins)
+Needs the local stack (`just up`, after `just pipeline` and `just semantic`), and on Databricks
+`just dbt-databricks build`, `just databricks-metrics` and `just databricks-metric-views`.
 """
 import json
 import math
@@ -105,6 +109,37 @@ def main() -> None:
         provider = [r[1] for r in dbx.run(f"describe extended {CATALOG}.{schema}.{name}")
                     if str(r[0]).strip().lower() == "provider"]
         report(provider == ["iceberg"], f"{schema}.{name}", f"provider={provider[0] if provider else '?'}")
+
+    print("\n5. Metric tables")
+    for (name,) in local(f"select table_name from {LOCAL_CATALOG}.information_schema.tables "
+                         f"where table_schema = 'metrics' order by 1"):
+        cols = local(f"select column_name, data_type from {LOCAL_CATALOG}.information_schema.columns "
+                     f"where table_schema = 'metrics' and table_name = '{name}' order by ordinal_position")
+        sums = [f"sum({c})" for c, t in cols if t.startswith(NUMERIC)]
+        select = ", ".join(["count(*)"] + sums)
+        a = local(f"select {select} from {LOCAL_CATALOG}.metrics.{name}")[0]
+        b = dbx.run(f"select {select} from {CATALOG}.metrics.{name}")[0]
+        diffs = [f"{l}: {x} vs {y}" for l, x, y in zip(["rows"] + sums, a, b) if not same(x, y)]
+        report(not diffs, f"metrics.{name}", f"{a[0]:,} rows, {len(sums)} column sums equal" if not diffs else "; ".join(diffs[:3]))
+
+    print("\n6. Metric views")
+    view_of = {"delivered_orders": "mv_orders", "late_deliveries": "mv_orders", "customers": "mv_orders",
+               "gmv": "mv_order_items", "gmv_plus_freight": "mv_order_items",
+               "payments_delivered": "mv_payments",
+               "customers_with_sale": "mv_customer_sales", "repeat_customers": "mv_customer_sales"}
+    for metric, view in view_of.items():
+        value = dbx.run(f"select measure({metric}) from {CATALOG}.metrics.{view}")[0][0]
+        report(same(value, REFERENCE[metric][1]), f"{view}: {metric}", f"expected={REFERENCE[metric][1]:,} view={value:,}")
+    from semantic.mf_sql import query_sql  # MetricFlow on the local lab, for the breakdown
+    for view, metrics in {"mv_order_items": ["gmv"], "mv_orders": ["delivered_orders", "late_delivery_rate"],
+                          "mv_customer_sales": ["repeat_customers"]}.items():
+        want = {r[0]: r[1:] for r in local(query_sql("local", metrics, ["customer__region_name"]))}
+        got = {r[0]: tuple(r[1:]) for r in dbx.run(
+            f"select customer__region_name, {', '.join(f'measure({m})' for m in metrics)} "
+            f"from {CATALOG}.metrics.{view} group by 1")}
+        diffs = [f"{k}: {want.get(k)} vs {got.get(k)}" for k in set(want) | set(got)
+                 if not (k in want and k in got and all(same(x, y) for x, y in zip(want[k], got[k])))]
+        report(not diffs, f"{view}: {', '.join(metrics)} by region", f"{len(want)} regions equal MetricFlow" if not diffs else "; ".join(diffs[:2]))
 
     dbx.close()
     print(f"\n{'All checks passed' if not failures else f'{len(failures)} check(s) failed'}.")

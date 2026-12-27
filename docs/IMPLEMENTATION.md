@@ -216,7 +216,7 @@ Commands: `just semantic` (build, validate, metric tables, Ossie export), `just 
 ### Metric tables and Superset
 
 - [scripts/semantic/metric_tables.py](../scripts/semantic/metric_tables.py) writes 7 tables in `lake_engineer.metrics`: `sales_monthly`, `sales_by_customer_state`, `sales_by_category`, `sales_by_seller_state`, `payments_by_type`, `customers_by_first_sale_month`, `customers_by_region`.
-  - Each table is one `mf query --explain`, run as `CREATE OR REPLACE TABLE`. No business logic is written by hand.
+  - Each table is one MetricFlow query, run as `CREATE OR REPLACE TABLE`. No business logic is written by hand. Since phase 7 the SQL comes from MetricFlow as a library ([scripts/semantic/mf_sql.py](../scripts/semantic/mf_sql.py)), the same SQL `mf query --explain` prints.
   - Each ratio is stored next to its numerator and denominator.
 - Superset 6.1.0 (`semantic` profile) is built with the Trino driver and keeps its metadata in SQLite on a volume.
   - [scripts/bi/superset_setup.py](../scripts/bi/superset_setup.py) uses the REST API and is safe to re-run.
@@ -485,13 +485,39 @@ The rest of the SQL (`count_if`, `nullif`, window functions, `decimal`, `double`
 
 The bundle's `dbt` task runs `dbt build` in the workspace after `bronze`, on the SQL warehouse, with a profile the job generates. `just databricks-run` runs both tasks; the whole job takes about 3.5 minutes.
 
+### Metrics
+
+The business definitions stay in [dbt/models/semantic](../dbt/models/semantic). Databricks gets them in two forms, both generated:
+
+- **MetricFlow SQL.** [scripts/semantic/mf_sql.py](../scripts/semantic/mf_sql.py) uses MetricFlow as a library. It loads a semantic manifest (`dbt/target` locally, `dbt/target-databricks` for Databricks) and renders a query with that engine's SQL renderer, without a connection. The `mf` CLI can't do this, because it always reads `dbt/target` and the default profile. `metric_tables.py --platform databricks` (`just databricks-metrics`) uses it to write the same seven metric tables in `lakehouse.metrics`. The local tables use the same code path, and `just metrics-check` still passes 38/38.
+- **Unity Catalog metric views.** [scripts/semantic/metric_views.py](../scripts/semantic/metric_views.py) (`just databricks-metric-views`) writes one dbt model per semantic model into [dbt/models/metric_views](../dbt/models/metric_views). Each is materialized as a metric view (dbt-databricks' `metric_view`), and is enabled on the databricks target only.
+  - The source is the semantic model's gold table.
+  - Each foreign or unique entity becomes a join to the model where it is the primary key, named after that model.
+  - Dimensions keep MetricFlow's names, such as `customer__region_name`.
+  - Simple metrics become measures (aggregate plus expression), and ratio metrics whose parts share a view become `SUM(a) / SUM(b)`.
+  - The generated files are committed. The bundle job's `dbt build` creates the views.
+
+| View | Source | Joins | Measures |
+| --- | --- | --- | --- |
+| `mv_orders` | fct_orders | customers | orders_placed, delivered_orders, late_deliveries, late_delivery_rate, customers |
+| `mv_order_items` | fct_order_items | orders, products, sellers, customers | gmv, gmv_plus_freight, items_sold |
+| `mv_payments` | fct_payments | orders | payments_delivered |
+| `mv_reviews` | fct_order_reviews | orders | reviews, review_score_sum, average_review_score |
+| `mv_customer_sales` | customer_delivered_orders | customers | customers_with_sale, repeat_customers, repeat_customer_rate |
+
+`average_order_value` (GMV divided by delivered orders) is the one metric no view can hold. A metric view has one source, and the two parts come from two semantic models. The generator lists it rather than define it a second way. It is still in MetricFlow and in `metrics.sales_*`.
+
+Rerun `just databricks-metric-views` whenever the semantic models change.
+
 ### Check
 
 `just databricks-check` ([scripts/databricks/check.py](../scripts/databricks/check.py)) compares Databricks with the local lakehouse:
 - row counts of all 20 tables dbt builds;
 - in gold, the sum of every numeric column and the earliest and latest value of every timestamp (58 aggregates);
 - the 8 reference values;
-- the format of every model on Databricks, which must be managed Iceberg.
+- the format of every model on Databricks, which must be managed Iceberg;
+- the 7 metric tables: row counts and the sum of every numeric column, against the local ones;
+- the metric views: the 8 reference values through `measure()`, and GMV, sales, late delivery rate and repeat customers by the customer's region, against MetricFlow on the local lab (this tests the views' joins).
 
 All pass.
 
@@ -503,6 +529,9 @@ All pass.
 - dbt-trino does not ignore `table_format`: it turns it into a `type` table property, and the Iceberg catalog rejects that. The setting is therefore `iceberg` on Databricks and empty on Trino.
 - dbt-databricks allows Iceberg only for tables, incrementals and snapshots, so the two seeds are Delta on Databricks.
 - Jinja inside a generic test's `column_name` argument is not rendered, which is why the composite-key tests became `unique_combination`.
+- Databricks rejects `cast(x as varchar)` without a length. Jinja is rendered in semantic model expressions, so the two composite entity keys use a `target.type` switch (`varchar` or `string`).
+- In a metric view, a join named like a source column (`order_id`) makes references to that column ambiguous. Joins are named after the semantic model instead.
+- The metric tables stay a laptop step (`just databricks-metrics`), because they need MetricFlow, which the job environment doesn't install. The metric views are the Databricks-native form of the same definitions, and the job builds them.
 - Bundle sync does not apply `.gitignore` to paths outside the bundle folder; [databricks.yml](../databricks/databricks.yml) excludes dbt's `target/`, `target-databricks/` and `logs/` explicitly.
 
 ## Open items for later phases

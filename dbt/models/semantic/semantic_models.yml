@@ -61,7 +61,7 @@ semantic_models:
     entities:
       - name: order_item
         type: primary
-        expr: concat(order_id, '-', cast(order_item_id as varchar))
+        expr: concat(order_id, '-', cast(order_item_id as {{ 'string' if target.type == 'databricks' else 'varchar' }}))
       - { name: order_id, type: foreign }
       - { name: product, type: foreign, expr: product_id }
       - { name: seller, type: foreign, expr: seller_id }
@@ -89,7 +89,7 @@ semantic_models:
     entities:
       - name: payment
         type: primary
-        expr: concat(order_id, '-', cast(payment_sequential as varchar))
+        expr: concat(order_id, '-', cast(payment_sequential as {{ 'string' if target.type == 'databricks' else 'varchar' }}))
       - { name: order_id, type: foreign }
     dimensions:
       - { name: purchase_date, type: time, type_params: { time_granularity: day } }

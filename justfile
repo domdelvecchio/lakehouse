@@ -166,6 +166,14 @@ databricks-upload:
 dbt-databricks *args:
     $p = {{core}} exec -T tools python scripts/databricks/http_path.py; if ($LASTEXITCODE -ne 0) { exit 1 }; {{core}} exec -T -e DATABRICKS_HTTP_PATH=$p -w /work/dbt tools dbt {{args}} --target databricks --target-path target-databricks
 
+# Phase 7: the metric tables in lakehouse.metrics, from MetricFlow's Databricks SQL (after `just dbt-databricks build`)
+databricks-metrics:
+    {{core}} exec -T tools python scripts/semantic/metric_tables.py --platform databricks
+
+# Phase 7: Unity Catalog metric views generated from the MetricFlow semantic models (lakehouse.metrics.mv_*)
+databricks-metric-views *args:
+    {{core}} exec -T tools python scripts/semantic/metric_views.py {{args}}
+
 # Phase 7 check: Databricks holds the same data as the local lakehouse (row counts, gold sums, reference values, Iceberg)
 databricks-check:
     {{core}} exec -T tools python scripts/databricks/check.py
