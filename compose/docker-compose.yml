@@ -419,8 +419,10 @@ services:
     environment:
       ONTOP_DB: databricks
       DATABRICKS_HOST: ${DATABRICKS_HOST:-}
-      DATABRICKS_TOKEN: ${DATABRICKS_TOKEN:-}
       DATABRICKS_HTTP_PATH: ${DATABRICKS_HTTP_PATH:-}
+      # The read-only service principal lakehouse-analyst, not the personal token
+      DATABRICKS_CLIENT_ID: ${DATABRICKS_ONTOP_CLIENT_ID:-}
+      DATABRICKS_CLIENT_SECRET: ${DATABRICKS_ONTOP_CLIENT_SECRET:-}
       ONTOP_JAVA_ARGS: -Xmx1g
     volumes:
       - ./ontop/entrypoint.sh:/lab/entrypoint.sh:ro

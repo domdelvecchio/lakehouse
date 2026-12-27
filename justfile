@@ -174,9 +174,17 @@ databricks-metrics:
 databricks-metric-views *args:
     {{core}} exec -T tools python scripts/semantic/metric_views.py {{args}}
 
+# Phase 7: service principals for analyst, bi and ai, with the Unity Catalog grants of the local roles (safe to re-run)
+databricks-grants:
+    {{core}} exec -T tools python scripts/databricks/grants.py
+
+# Phase 7 check: each role reads its schemas on Databricks and nothing else, and cannot write
+databricks-access-check:
+    {{core}} exec -T tools python scripts/databricks/access_check.py
+
 # Phase 7: (re)start Ontop over Databricks (SPARQL at http://localhost:8082/sparql), same ontology and mapping as `just ontology`
 databricks-ontop:
-    $env:DATABRICKS_HTTP_PATH = {{core}} exec -T tools python scripts/databricks/http_path.py; if ($LASTEXITCODE -ne 0) { exit 1 }; {{dc}} --profile databricks up -d --build --wait --force-recreate ontop-databricks
+    @$env:DATABRICKS_HTTP_PATH = {{core}} exec -T tools python scripts/databricks/http_path.py; if ($LASTEXITCODE -ne 0) { exit 1 }; $id, $secret = ({{core}} exec -T tools python scripts/databricks/role_secret.py analyst 604800) -split ' '; if ($LASTEXITCODE -ne 0) { exit 1 }; $env:DATABRICKS_ONTOP_CLIENT_ID = $id; $env:DATABRICKS_ONTOP_CLIENT_SECRET = $secret; 'Ontop logs in as lakehouse-analyst (secret valid 7 days; rerun to renew)'; {{dc}} --profile databricks up -d --build --wait --force-recreate ontop-databricks
 
 # Phase 7: the ontology checks (SPARQL reference values, SHACL on a month) against Ontop over Databricks
 databricks-ontology-check:

@@ -514,10 +514,29 @@ Rerun `just databricks-metric-views` whenever the semantic models change.
 Ontop 5.5 supports Databricks. It maps the driver class `com.databricks.client.jdbc.Driver` to its Spark SQL dialect (metadata provider, serialiser, functions, types). The Ontop image now carries Databricks' open-source JDBC driver (3.5.0, one jar) next to Trino's.
 
 - The new service `ontop-databricks` (profile `databricks`, http://localhost:8082/sparql) runs the same ontology, mapping, lenses and facts as `ontop`. Nothing in [ontology/](../ontology/) changed: the mapping SQL (`date()`, `WHERE`, plain columns) and the two-part lens names (`gold.fct_orders`) work as they are.
-- [compose/ontop/entrypoint.sh](../compose/ontop/entrypoint.sh) chooses the connection with `ONTOP_DB`. With `databricks`, it builds the JDBC URL from `DATABRICKS_HOST`, the warehouse HTTP path and catalog `lakehouse` (schema `gold`), and logs in with the token. Connection settings are in [ontology/ontop/databricks.properties](../ontology/ontop/databricks.properties).
-- `just databricks-ontop` looks up the warehouse's HTTP path and starts the service. `just databricks-ontology-check` runs [scripts/ontology/check.py](../scripts/ontology/check.py) against it with `--endpoint`.
+- [compose/ontop/entrypoint.sh](../compose/ontop/entrypoint.sh) chooses the connection with `ONTOP_DB`. With `databricks`, it builds the JDBC URL from `DATABRICKS_HOST`, the warehouse HTTP path and catalog `lakehouse` (schema `gold`). Connection settings are in [ontology/ontop/databricks.properties](../ontology/ontop/databricks.properties).
+- Ontop logs in as the read-only service principal `lakehouse-analyst` (OAuth machine to machine, `AuthMech=11`), like the local `ontop` user on the analyst catalog. The personal token never reaches the container, and the query history shows Ontop's SQL running as `lakehouse-analyst`.
+- `just databricks-ontop` looks up the warehouse's HTTP path, creates a 7-day secret for the analyst and starts the service. Rerun it to renew the secret. `just databricks-ontology-check` runs [scripts/ontology/check.py](../scripts/ontology/check.py) against it with `--endpoint`.
 - The result is 9/9, the same as locally: the 7 SPARQL reference values, no SHACL violations, and only the known warning. The one-month SHACL sample has 258,189 triples on both platforms.
-- For now Ontop logs in to Databricks with the personal token, not as a read-only identity like the local `ontop` user. The grants step addresses this.
+
+### Access
+
+The local roles become one service principal each, with Unity Catalog grants ([scripts/databricks/roles.py](../scripts/databricks/roles.py)):
+
+| Role | Local (Polaris catalog, Trino user) | Databricks | Schemas it reads |
+| --- | --- | --- | --- |
+| engineer | `lake_engineer`, engineer | the workspace user, owner of the `lakehouse` catalog | all, and writes |
+| analyst | `lake_analyst`, analyst and ontop | service principal `lakehouse-analyst` (also Ontop's login) | silver, gold, semantic, metrics |
+| bi | `lake_bi`, superset | service principal `lakehouse-bi` | metrics |
+| ai | `lake_ai`, ai | service principal `lakehouse-ai` | gold |
+
+- `just databricks-grants` ([grants.py](../scripts/databricks/grants.py)) creates the service principals (with Databricks SQL access) and grants CAN_USE on the warehouse, USE CATALOG, and USE SCHEMA plus SELECT on each role's schemas. It revokes everything on the other schemas, and is safe to re-run.
+- Service principals log in with OAuth secrets that are created when needed, with a lifetime: an hour for the checks, 7 days for Ontop. Expired and surplus secrets are deleted, so no role secret is kept in `.env`.
+- `just databricks-access-check` ([access_check.py](../scripts/databricks/access_check.py)) has each role read one table of every schema, including the volume in `raw`, and try to write. The result is 22/22: each role reads its own schemas, is refused everywhere else and cannot write. bi reads GMV through `mv_order_items` without access to gold, because a metric view runs with its owner's rights. That matches the local `lake_bi`, which reads only the metric tables.
+
+### Check
+
+`just databricks-check`
 
 ### Check
 
@@ -542,6 +561,9 @@ All pass.
 - Databricks rejects `cast(x as varchar)` without a length. Jinja is rendered in semantic model expressions, so the two composite entity keys use a `target.type` switch (`varchar` or `string`).
 - In a metric view, a join named like a source column (`order_id`) makes references to that column ambiguous. Joins are named after the semantic model instead.
 - The metric tables stay a laptop step (`just databricks-metrics`), because they need MetricFlow, which the job environment doesn't install. The metric views are the Databricks-native form of the same definitions, and the job builds them.
+- Groups created through the workspace API are workspace-local, and Unity Catalog grants refuse them ("Could not find principal"), because it accepts only account groups. Grants therefore go to the service principals.
+- Free Edition refuses on-behalf-of tokens for service principals ("does not have permission to use tokens"), but OAuth secrets work.
+- The Databricks SDK refuses a configuration that has both a token (from the environment) and an OAuth secret. Logins as a service principal therefore set `auth_type="oauth-m2m"`.
 - Bundle sync does not apply `.gitignore` to paths outside the bundle folder; [databricks.yml](../databricks/databricks.yml) excludes dbt's `target/`, `target-databricks/` and `logs/` explicitly.
 
 ## Open items for later phases
