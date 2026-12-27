@@ -1,6 +1,6 @@
 # Local lakehouse lab: project report
 
-**Status:** phases 1 to 5 built and checked; phase 6 (AI experiment) harness and question set ready, runs pending. This report is updated as the experiment runs.
+**Status:** phases 1 to 5 built and checked; phase 6 (AI experiment) run for the small model (results in section 15). This report is updated as the experiment runs.
 **Last updated:** 2026-12-26 · Domenico Del Vecchio
 
 This report is meant to be read on its own: it explains what the lab is for, how it is built, what data it holds and how it is checked, without needing the plan ([PLAN.md](PLAN.md)) or the build log ([IMPLEMENTATION.md](IMPLEMENTATION.md)). Diagrams are written in Mermaid; they render on GitHub and GitLab, and in VS Code with a Mermaid preview extension. Screenshots are taken from the running lab by `just report-screenshots`.
@@ -41,7 +41,7 @@ Its purpose is to answer one question with evidence: **does giving an AI model a
 | Platform | 11 containers: object storage, Iceberg catalog, Spark, Trino, a tools container (DuckDB, dbt, MetricFlow, the harness), Ontop, OpenMetadata, Superset, and their databases and search index |
 | Semantics | 16 governed metrics; an ontology with 11 classes, 26 properties, 2 controlled vocabularies, 9 validation shapes |
 | Checks | about 190 automated checks across access, data, metrics and ontology; all pass |
-| Experiment | 2 models (one strong, one small) × 3 conditions × 10 questions × 3 repeats; harness built, dry run 12/12 correct |
+| Experiment | Small model, 10 questions × 3 conditions × 3 repeats: tables only 43% correct, metrics layer 93%, ontology 100% |
 
 ---
 
@@ -823,9 +823,60 @@ Two placeholder questions (total orders; canceled orders per state, top 5) in al
 
 The harness, the tools and both models' tool calling work. Condition C costs most because its context is longest (about 2.5 times A's input tokens).
 
-### Results
+### Results: small model (Qwen3.6 27B)
 
-*To be added after the real runs: accuracy and consistency per model and condition, per-question results, examples of the traps caught and missed, and cost.*
+One run on 2026-12-27: layers `layers-v1`, 90 conversations (10 questions × 3 conditions × 3 repeats), batch `20261227T150336-0af354`. It made about 250 API calls (2.8 per conversation) and cost 0.95 USD. The strong model was not run, to save cost.
+
+| Condition | Accuracy | Questions right (2 of 3 repeats or more) | Consistency | Median tool calls | Cost per correct answer (USD) | Total cost (USD) |
+| --- | --- | --- | --- | --- | ---: | ---: |
+| A, tables only | **13/30 (43%)** | 4/10 | 7/10 | 2 | 0.020 | 0.25 |
+| B, metrics layer | **28/30 (93%)** | 9/10 | 8/10 | 1 | **0.011** | 0.31 |
+| C, ontology | **30/30 (100%)** | 10/10 | 9/10 | 1 | 0.013 | 0.39 |
+
+**Cost.** The layers cost more per question but less per correct answer: A spends most of its money on wrong answers. Each question costs more with the layers because the model pays for tokens, not for scanning data. Trino scans the data, and the model only reads the result (at most 50 rows). The definitions themselves are tokens, and the API resends the whole conversation, context included, on every turn. So C's context (about 3,000 tokens, against 800 for A) outweighs its fewer queries (1.5 SQL calls per conversation against 2.0):
+
+| Condition | Context | Input tokens per conversation | Output tokens per conversation |
+| --- | ---: | ---: | ---: |
+| A | ~800 | 4,923 | 1,522 |
+| B | ~1,700 | 6,023 | 1,820 |
+| C | ~3,000 | 10,616 | 2,057 |
+
+The model also writes more with definitions to hand, because it reasons about them before querying. Prompt caching would remove most of the difference at scale: the context is identical on every call, and providers bill a cached prefix at a fraction of the price.
+
+| Question | Kind | A | B | C |
+| --- | --- | --- | --- | --- |
+| q01 top 10 customers by revenue | trap | 0/3 | 3/3 | 3/3 |
+| q02 delivery time by region (control) | metric | 3/3 | 3/3 | 3/3 |
+| q03 revenue by region | trap | 1/3 | 3/3 | 3/3 |
+| q04 top 10 products by revenue | entity | 3/3 | 3/3 | 3/3 |
+| q05 late share by region | trap | 0/3 | 3/3 | 3/3 |
+| q06 repeat customers | trap | 0/3 | 3/3 | 3/3 |
+| q07 same-region orders | entity | 3/3 | 3/3 | 3/3 |
+| q08 monthly units of top product | metric | 0/3 | 3/3 | 3/3 |
+| q09 delivered orders without payment | entity | 3/3 | 3/3 | 3/3 |
+| q10 review score, late vs on time | entity | 0/3 | 1/3 | 3/3 |
+
+**What happened in condition A.** The model wrote reasonable SQL and fell into the traps, each time in the same way:
+
+| Trap | Questions | What A did | Effect |
+| --- | --- | --- | --- |
+| Revenue | q01 (3/3), q03 (2/3) | Summed `payment_total`, which includes freight and interest | Every amount too high; one customer different in the top 10 |
+| Late delivery | q05, q10 (3/3 each) | Compared timestamps instead of dates | Late shares about 20% too high (Centro-Oeste 7.94% for 6.50%); late orders' score 2.57 for 2.27 |
+| Sales | q06, q08 (3/3 each) | Counted orders of every status | 2,997 repeat customers for 2,801; 527 units for 520 |
+| Customer identity | none | Always used `customer_unique_id`, never `customer_id` | The column name gives the person away |
+
+Where no trap was involved (q02, q04, q07, q09), A was right every time. A also used the most turns per conversation (3.1 against 2.5 for B and 2.7 for C): without definitions, it explored more and still got fewer answers right.
+
+**Condition B** fixed every trap. It lost two runs of q10 to a gap in the metrics layer itself: it grouped `average_review_score` by `order_id__is_late`, but `is_late = false` also covers orders that were never delivered, so its "on time" score (4.21) includes canceled and undelivered orders. The definition of late is right; the dimension does not separate "on time" from "not delivered". That is a candidate fix for a later version of the layers.
+
+**Condition C** was right in all 30 runs. It used SPARQL in only 10 of them; in the rest it wrote SQL guided by the ontology's definitions in its context. B used `query_metric` in 12 of 30. In both conditions, most of the gain came from reading the definitions rather than from the extra tool.
+
+**Rescoring.** The scorer was corrected after this run, and the stored answers were scored again with no new model calls (`just experiment-rescore`). The first scores were 8/30, 26/30 and 30/30; both are kept in the results table (`correct_initial`). Two corrections, applied to every condition:
+
+- **q04:** in condition A the model labelled each product `bb50f2e2… (health_beauty)`. All 10 products and amounts were exactly right, but the scorer compared labels exactly. Labels that contain one gold identifier plus extra text now match it; this applies only to long identifiers, not to region or month names. This changed 3 runs of A.
+- **q02, the control question:** three readings of "days from purchase to delivery" appeared: fractional days (the gold answer), the difference of calendar dates, and whole 24-hour periods rounded down, which is up to 4.3% lower. No definition decides between them, so the tolerance was raised from 1% to 5%. This changed 2 runs of A and 2 of B. After the fix the control question is 3/3 in every condition, as a control should be.
+
+**What this shows, for a small model:** given only tables, it answers about 4 questions in 10 correctly, and fails in predictable ways wherever a business definition is involved. Given the definitions, as a metrics layer or as an ontology, it answers 9 or 10 in 10. The definitions matter more than the query interface.
 
 ---
 

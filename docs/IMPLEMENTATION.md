@@ -426,6 +426,7 @@ The experiment needs `just up-ontology` (Ontop) and `OPENROUTER_API_KEY` in `.en
 - **Scorer:** label synonyms, the 0.5% tolerance and exact counts were checked by hand.
   - GMV plus freight is not accepted as GMV.
 - **`just experiment-gold experiment/questions-dryrun.yaml`:** runs.
+- **Rescoring** (`just experiment-rescore <batch> [--dry-run]`): scores stored answers again with the current scorer and question settings, with no model calls. The first verdict is kept in `correct_initial`, and the report shows both. Used once, after the first small-model run: identifier labels with extra text now match, and q02's tolerance went from 1% to 5% (reasons in REPORT.md section 15).
 - **Dry run** (`just experiment-dryrun`, 2 placeholder questions × 3 conditions, 1 repeat):
 
   | Model | Correct | Tool errors | Cost | Time per conversation |
@@ -446,6 +447,6 @@ The experiment needs `just up-ontology` (Ontop) and `OPENROUTER_API_KEY` in `.en
 ## Open items for later phases
 
 - Phase 6:
-  - The 10 questions and their gold SQL are in [experiment/questions.yaml](../experiment/questions.yaml) (4 trap, 2 metric, 4 entity), awaiting the owner's check of the gold answers (`just experiment-gold`).
-  - Scorer additions for them: month labels match in any common form, an extra row with value 0 is ignored, and tolerance can be set per question (q02, q05, q07, with reasons in their notes).
-  - Tag the layers `layers-v1` before the first real run.
+  - Done: 10 questions with gold SQL ([experiment/questions.yaml](../experiment/questions.yaml)), layers tagged `layers-v1`, small model run (43% / 93% / 100% for A / B / C; [REPORT.md](REPORT.md) section 15).
+  - The strong model is not run, to save cost. Cheaper options if wanted: a local model through Ollama, a partial run (trap questions or 1 repeat), or prompt caching.
+  - Candidate fix for `layers-v2`: the metrics layer's `order_id__is_late = false` covers undelivered orders too, which cost condition B two runs of q10. A delivery-status dimension (late, on time, not delivered) would separate them.

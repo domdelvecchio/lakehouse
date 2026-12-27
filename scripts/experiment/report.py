@@ -4,7 +4,7 @@ model and condition, and the per-question results.
   accuracy     correct conversations / all conversations
   questions    questions answered correctly in the majority of their repeats
   consistency  share of questions whose repeats all gave the same answer (4 significant digits)
-  cost, time   totals and medians from the API's usage
+  cost, time   totals and medians from the API's usage; cost per correct answer = total / correct
 
 Usage: python report.py [--batch BATCH_ID ...]   (default: the latest batch of each model)
 """
@@ -40,12 +40,21 @@ def main() -> None:
     groups = defaultdict(list)
     for r in rows:
         groups[(r["model_label"], r["model"], r["condition"])].append(r)
+    rescored = any(r.get("rescored_at") for r in rows)
+
+    def first(r):   # the verdict given when the run was made
+        return r["correct_initial"] if r.get("correct_initial") is not None else r["correct"]
+
     out = ["# AI experiment results", "",
            f"Batches: {', '.join(sorted({r['batch_id'] for r in rows}))}. "
            f"Layers: {', '.join(sorted({r['layers_version'] for r in rows}))}. "
-           f"Questions: {', '.join(sorted({r['question_set'] for r in rows}))}.", "",
-           "| Model | Condition | Accuracy | Questions right (majority) | Consistency | Tool calls (median) | Cost | Median time |",
-           "| --- | --- | --- | --- | --- | --- | --- | --- |"]
+           f"Questions: {', '.join(sorted({r['question_set'] for r in rows}))}.", ""]
+    if rescored:
+        out += ["Rescored after the run with a corrected scorer (`just experiment-rescore`; no model calls). "
+                "\"First scored\" is the verdict given when the run was made; docs/REPORT.md gives the reasons.", ""]
+    out += ["| Model | Condition | Accuracy |" + (" First scored |" if rescored else "")
+            + " Questions right (majority) | Consistency | Tool calls (median) | Cost per correct answer | Cost | Median time |",
+            "| --- | --- | --- |" + (" --- |" if rescored else "") + " --- | --- | --- | --- | --- | --- |"]
     by_question = defaultdict(dict)
     for (label, model, cond), rs in sorted(groups.items()):
         per_q = defaultdict(list)
@@ -56,11 +65,16 @@ def main() -> None:
         calls = sorted(r["tool_calls"] or 0 for r in rs)
         secs = sorted(r["seconds"] or 0 for r in rs)
         cost = sum(r["cost_usd"] or 0 for r in rs)
-        out.append(f"| {label} (`{model}`) | {cond} | {sum(r['correct'] for r in rs)}/{len(rs)} "
-                   f"({100 * sum(r['correct'] for r in rs) / len(rs):.0f}%) | {right}/{len(per_q)} | "
-                   f"{consistent}/{len(per_q)} | {calls[len(calls) // 2]} | ${cost:.2f} | {secs[len(secs) // 2]:.0f}s |")
+        n_right, n_first = sum(r["correct"] for r in rs), sum(first(r) for r in rs)
+        first_cell = f" {n_first}/{len(rs)} ({100 * n_first / len(rs):.0f}%) |" if rescored else ""
+        out.append(f"| {label} (`{model}`) | {cond} | {n_right}/{len(rs)} ({100 * n_right / len(rs):.0f}%) |"
+                   f"{first_cell} {right}/{len(per_q)} | "
+                   f"{consistent}/{len(per_q)} | {calls[len(calls) // 2]} | "
+                   f"{f'${cost / n_right:.3f}' if n_right else 'n/a'} | ${cost:.2f} | {secs[len(secs) // 2]:.0f}s |")
         for qid, q in per_q.items():
-            by_question[(label, qid, q[0]["question_kind"])][cond] = f"{sum(r['correct'] for r in q)}/{len(q)}"
+            now, was = sum(r["correct"] for r in q), sum(first(r) for r in q)
+            by_question[(label, qid, q[0]["question_kind"])][cond] = (
+                f"{now}/{len(q)}" + (f" (was {was}/{len(q)})" if now != was else ""))
     conds = sorted({c for (_, _, c) in groups})
     out += ["", "## Per question (correct repeats)", "",
             "| Model | Question | Kind | " + " | ".join(conds) + " |",

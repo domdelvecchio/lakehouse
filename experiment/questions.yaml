@@ -49,12 +49,16 @@ questions:
       where o.order_status = 'delivered' and o.delivered_to_customer_at is not null
       group by c.region_name
       order by days desc
-    tolerance: 0.01
+    tolerance: 0.05
     notes: >
       Control question: no layer defines delivery time, so no condition should have an
       advantage. Delivered orders with a delivery date (8 delivered orders have none).
-      Fractional days from the timestamps; counting whole calendar days instead differs by up
-      to 0.6% (Sudeste 10.69 vs 10.75), hence the 1% tolerance.
+      Three readings of "days" are equally reasonable: fractional days from the timestamps
+      (gold; Sudeste 10.75), the difference of calendar dates (10.69), and whole 24-hour
+      periods rounded down (10.29). Rounding down removes about 0.46 days everywhere, which is
+      up to 4.3% of the shortest average (Sudeste). The tolerance accepts all three. It was 1%
+      for the first run (layers-v1, batch 20261227T150336-0af354), which rejected the third
+      reading; raised to 5% after that run, for every condition (see docs/REPORT.md).
 
   - id: q03
     kind: trap

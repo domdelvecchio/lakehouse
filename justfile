@@ -146,6 +146,10 @@ experiment-dryrun model="strong":
 experiment model="strong" *args:
     $v = git describe --tags --always --dirty; {{core}} exec -T -e LAYERS_VERSION=$v tools python scripts/experiment/harness.py --model {{model}} {{args}}
 
+# Phase 6: score a batch's stored answers again with the current scorer (no model calls), e.g. `just experiment-rescore <batch> --dry-run`
+experiment-rescore batch *args:
+    {{core}} exec -T tools python scripts/experiment/rescore.py --batch {{batch}} {{args}}
+
 # Phase 6: comparison table from the results (latest batch of each model) into experiment/report.md
 experiment-report *args:
     {{core}} exec -T tools python scripts/experiment/report.py {{args}}

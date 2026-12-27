@@ -13,6 +13,8 @@ COLUMNS = [
     ("prompt_tokens", "bigint"), ("completion_tokens", "bigint"), ("cost_usd", "double"),
     ("seconds", "double"), ("error", "varchar"), ("transcript", "varchar"),
     ("served_by", "varchar"),   # the provider(s) OpenRouter routed to; `provider` is what was requested
+    # Set by rescore.py: the verdict given when the run was made, and when it was rescored.
+    ("correct_initial", "boolean"), ("rescored_at", "timestamp(6) with time zone"),
 ]
 
 
