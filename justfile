@@ -138,7 +138,12 @@ experiment-smoke:
 experiment-gold questions="experiment/questions.yaml":
     {{core}} exec -T tools python scripts/experiment/gold.py /work/{{questions}}
 
-# Phase 6: test the harness and a model's tool calling on two placeholder questions (1 repeat)
+# Phase 6: a local model in Ollama on the host, from experiment/ollama/<name>.Modelfile
+# (gpt-oss-lab for `--model local`)
+experiment-ollama name="gpt-oss-lab":
+    ollama create {{name}} -f experiment/ollama/{{name}}.Modelfile
+
+# Phase 6: test the harness and a model's tool calling on two placeholder questions (1 repeat; model: a key of experiment/models.yaml)
 experiment-dryrun model="strong":
     $v = git describe --tags --always --dirty; {{core}} exec -T -e LAYERS_VERSION=$v tools python scripts/experiment/harness.py --model {{model}} --questions /work/experiment/questions-dryrun.yaml --repeats 1
 

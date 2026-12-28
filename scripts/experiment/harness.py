@@ -39,6 +39,27 @@ def load_yaml(path: Path) -> dict:
     return yaml.safe_load(path.read_text(encoding="utf-8"))
 
 
+def answer_problem(answer) -> str | None:
+    """What makes an answer break submit_answer's schema, or None. Hosted models keep to the schema;
+    Ollama passes it on without enforcing it, and gpt-oss sometimes names the row keys itself."""
+    if not isinstance(answer, dict):
+        return "the arguments are not a JSON object"
+    value = answer.get("value")
+    if value is not None and (isinstance(value, bool) or not isinstance(value, (int, float))):
+        return "`value` must be a number or null"
+    rows = answer.get("rows") or []
+    if not isinstance(rows, list):
+        return "`rows` must be a list"
+    for row in rows:
+        if not isinstance(row, dict) or set(row) != {"label", "value"} or isinstance(row["value"], bool) \
+                or not isinstance(row["value"], (int, float)):
+            return "each row must be exactly {\"label\": <text>, \"value\": <number>}"
+    return None
+
+
+ANSWER_RETRIES = 2   # a schema-breaking answer is sent back this many times before it is recorded as it is
+
+
 def converse(client: OpenAI, model: dict, settings: dict, condition: str, question: dict) -> dict:
     """One conversation. Returns the answer (or None), counters and the transcript."""
     messages = [{"role": "system", "content": (ROOT / "contexts" / f"{condition}.md").read_text(encoding="utf-8")},
@@ -56,6 +77,7 @@ def converse(client: OpenAI, model: dict, settings: dict, condition: str, questi
     served = set()   # providers OpenRouter actually routed to (the response's `provider` field)
     kinds = {"run_sql": "sql_calls", "query_metric": "metric_calls", "run_sparql": "sparql_calls"}
     answer, nudged, forced = None, False, False
+    rejected, last_candidate = 0, None
     max_calls = int(settings.get("max_tool_calls", 15))
     for _ in range(max_calls + 6):
         if stats["tool_calls"] >= max_calls and not forced:
@@ -89,9 +111,18 @@ def converse(client: OpenAI, model: dict, settings: dict, condition: str, questi
             name = c.function.name
             if name == "submit_answer":
                 try:
-                    answer = json.loads(c.function.arguments or "{}")
+                    candidate = json.loads(c.function.arguments or "{}")
                 except json.JSONDecodeError:
-                    answer = None
+                    candidate = None
+                problem = answer_problem(candidate)
+                if problem and rejected < ANSWER_RETRIES:
+                    rejected += 1
+                    stats["tool_errors"] += 1
+                    last_candidate = candidate if candidate is not None else last_candidate
+                    messages.append({"role": "tool", "tool_call_id": c.id, "content":
+                                     f"Error: answer not recorded: {problem}. Call submit_answer again."})
+                    continue
+                answer = candidate
                 messages.append({"role": "tool", "tool_call_id": c.id, "content": "Answer recorded."})
                 continue
             stats["tool_calls"] += 1
@@ -103,6 +134,8 @@ def converse(client: OpenAI, model: dict, settings: dict, condition: str, questi
             messages.append({"role": "tool", "tool_call_id": c.id, "content": result})
         if answer is not None:
             break
+    if answer is None:
+        answer = last_candidate   # never resubmitted: score what it did submit
     return {"answer": answer, "stats": stats, "messages": messages}
 
 
@@ -140,16 +173,21 @@ def main() -> None:
     p.add_argument("--repeats", type=int, default=3)
     p.add_argument("--only", default="", help="comma-separated question ids")
     p.add_argument("--questions", default=str(ROOT / "questions.yaml"))
-    p.add_argument("--workers", type=int, default=3)
+    p.add_argument("--workers", type=int, default=None, help="parallel conversations (default: the model's "
+                   "`workers` in models.yaml, else 3)")
     args = p.parse_args()
 
     config = load_yaml(ROOT / "models.yaml")
     model, settings = config["models"][args.model], config.get("settings", {})
-    key = os.environ.get(model.get("api_key_env", "OPENROUTER_API_KEY"), "")
-    if not key:
-        sys.exit(f"{model.get('api_key_env', 'OPENROUTER_API_KEY')} is not set in .env")
+    key_env = model.get("api_key_env", "OPENROUTER_API_KEY")
+    if key_env:
+        key = os.environ.get(key_env, "")
+        if not key:
+            sys.exit(f"{key_env} is not set in .env")
+    else:
+        key = "none"   # a local server (Ollama) takes no key, but the client needs a value
     client = OpenAI(base_url=model.get("base_url", "https://openrouter.ai/api/v1"), api_key=key,
-                    max_retries=4, timeout=300)
+                    max_retries=4, timeout=model.get("timeout", 300))
     qpath = Path(args.questions)
     questions = load_yaml(qpath)["questions"]
     if args.only:
@@ -166,7 +204,7 @@ def main() -> None:
     print(f"batch {batch}: model {model['id']}, {len(questions)} questions x {len(conditions)} conditions "
           f"x {args.repeats} repeats = {len(jobs)} conversations; layers {meta['layers_version']}")
     totals = {"correct": 0, "cost": 0.0}
-    with ThreadPoolExecutor(max_workers=args.workers) as pool:
+    with ThreadPoolExecutor(max_workers=args.workers or model.get("workers", 3)) as pool:
         futures = [pool.submit(run_one, client, args.model, model, settings, c, q, golds[q["id"]], r, batch, meta)
                    for c, q, r in jobs]
         for f in as_completed(futures):

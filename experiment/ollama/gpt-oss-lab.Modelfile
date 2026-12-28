@@ -1,0 +1,6 @@
+# The local model of the AI experiment: gpt-oss 20B with a context long enough for a full
+# conversation (system context, up to 15 tool results). Ollama's OpenAI-compatible API cannot set
+# the context length per request, so it is fixed here.
+#   ollama create gpt-oss-lab -f experiment/ollama/gpt-oss-lab.Modelfile   (just experiment-ollama)
+FROM gpt-oss:latest
+PARAMETER num_ctx 32768

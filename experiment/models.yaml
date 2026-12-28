@@ -1,8 +1,8 @@
 # Models for the AI experiment, called through an OpenAI-compatible API.
 # OpenRouter (key OPENROUTER_API_KEY in .env). The provider is pinned and fallbacks are off, so
 # every conversation of a model is served the same way (OpenRouter can serve one model from
-# several providers, sometimes with different quantisation). Ollama later: base_url
-# http://host.docker.internal:11434/v1, no provider block.
+# several providers, sometimes with different quantisation). Local models run in Ollama on the
+# host (base_url http://host.docker.internal:11434/v1), with no key and no provider block.
 #
 # temperature: null keeps each model's default, so the repeats measure real run-to-run variation.
 
@@ -25,3 +25,12 @@ models:
     provider: { order: [deepinfra/fp8], allow_fallbacks: false }
     temperature: null
     max_tokens: 4096
+
+  local:
+    id: gpt-oss-lab           # gpt-oss 20B (MXFP4) with a 32k context: experiment/ollama/gpt-oss-lab.Modelfile
+    base_url: http://host.docker.internal:11434/v1
+    api_key_env: null         # Ollama needs no key
+    temperature: null
+    max_tokens: 4096
+    timeout: 900              # seconds per request: a laptop GPU is slower than a hosted model
+    workers: 1                # Ollama serves one request at a time; parallel conversations would only queue

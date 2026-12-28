@@ -1,7 +1,7 @@
 # Local lakehouse lab: project report
 
-**Status:** phases 1 to 7 built and checked: the AI experiment ran for the small model (section 15), and the lakehouse is ported to Databricks Free Edition (section 16). Phase 8 (Kubernetes) is deferred.
-**Last updated:** 2026-12-27 · Domenico Del Vecchio
+**Status:** phases 1 to 7 built and checked: the AI experiment ran for a small hosted model and a local model (section 15), and the lakehouse is ported to Databricks Free Edition (section 16). Phase 8 (Kubernetes) is deferred.
+**Last updated:** 2026-12-28 · Domenico Del Vecchio
 
 This report is meant to be read on its own: it explains what the lab is for, how it is built, what data it holds and how it is checked, without needing the plan ([PLAN.md](PLAN.md)) or the build log ([IMPLEMENTATION.md](IMPLEMENTATION.md)). Diagrams are written in Mermaid; they render on GitHub and GitLab, and in VS Code with a Mermaid preview extension. Screenshots are taken from the running lab by `just report-screenshots`.
 
@@ -42,7 +42,7 @@ Its purpose is to answer one question with evidence: **does giving an AI model a
 | Platform | 11 containers: object storage, Iceberg catalog, Spark, Trino, a tools container (DuckDB, dbt, MetricFlow, the harness), Ontop, OpenMetadata, Superset, and their databases and search index |
 | Semantics | 16 governed metrics; an ontology with 11 classes, 26 properties, 2 controlled vocabularies, 9 validation shapes |
 | Checks | about 300 automated checks across access, data, metrics and ontology, locally and on Databricks; all pass |
-| Experiment | Small model, 10 questions × 3 conditions × 3 repeats: tables only 43% correct, metrics layer 93%, ontology 100% |
+| Experiment | 10 questions × 3 conditions × 3 repeats. Small hosted model (Qwen3.6 27B): tables only 43% correct, metrics layer 93%, ontology 100%. Local model on the laptop (gpt-oss 20B): 33%, 87%, 90% |
 | Databricks | The same lakehouse on Databricks Free Edition: identical data and reference values; 9 lines of dbt SQL changed, no ontology line |
 
 ---
@@ -151,7 +151,7 @@ Arrows point from a component to what it uses. Every engine finds tables through
 | Ontology | Ontop | 5.5.0 | `http://localhost:8081` | SPARQL endpoint over Trino |
 | Discovery | OpenMetadata | 2.1.2 | `http://localhost:8585` | Data catalog, descriptions, lineage CSV → gold |
 | BI | Apache Superset | 6.1.0 | `http://localhost:8088` | Dashboards on governed metric tables only |
-| AI | Harness (Python, OpenAI-compatible client) | openai 3.76.1 | (CLI) | Runs the experiment through OpenRouter |
+| AI | Harness (Python, OpenAI-compatible client) | openai 3.76.1 | (CLI) | Runs the experiment through OpenRouter, or Ollama on the host |
 
 Services are grouped in Docker Compose profiles, so only what a task needs runs: `core` (storage, catalog, Spark, Trino, tools: about 1.5 GB idle), `governance` (OpenMetadata, Elasticsearch, Postgres: about 6 GB more), `semantic` (Superset), `ontology` (Ontop). All versions are pinned in one file, [compose/versions.env](../compose/versions.env).
 
@@ -767,7 +767,7 @@ The exact text of each condition is generated into [experiment/contexts/](../exp
 ```mermaid
 sequenceDiagram
   participant H as Harness
-  participant M as Model (OpenRouter)
+  participant M as Model (OpenRouter or Ollama)
   participant T as Tools
   H->>M: context (A, B or C) + question
   loop until submit_answer (at most 15 tool calls)
@@ -806,17 +806,18 @@ Four questions are traps, two are metric questions and four are about entities a
 - Each question's gold SQL runs as the engineer.
 - Counts must match exactly; amounts must be within 0.5%.
 - A list answer (for example one value per region) must have the same labels and every value right. Labels are compared ignoring case and accents, and through the SKOS vocabularies, so "South", "Sul" and "SUL" are the same region, and "SP" matches "São Paulo". Months match in any common form ("2017-07", "July 2017", "07/2017"), and an extra row with value 0 is ignored.
-- Three questions have their own tolerance, where two readings are equally reasonable and no definition decides between them: q02 and q05 at 1%, and q07 at 0.1% for counts. Each question's notes record the reason.
+- Three questions have their own tolerance, where two readings are equally reasonable and no definition decides between them: q02 at 5% (1% for the first small-model run, see Rescoring below), q05 at 1%, and q07 at 0.1% for counts. Each question's notes record the reason.
 - Reported per model and condition: **accuracy** (share of correct runs), **majority-correct questions** (right in at least 2 of 3 repeats), **consistency** (share of questions whose 3 repeats gave the same answer), median tool calls, cost and time.
 
 ### Models
 
-Both are reached through OpenRouter, each pinned to one provider with fallbacks off, so all repeats run on the same weights; the provider that actually served each call is recorded.
+The hosted models are reached through OpenRouter, each pinned to one provider with fallbacks off, so all repeats run on the same weights; the provider that actually served each call is recorded. The local model runs in Ollama on the host, through the same OpenAI-compatible API.
 
 | Label | Model | Provider | Why |
 | --- | --- | --- | --- |
 | strong | Claude Sonnet 5.6 | Anthropic | A frontier model: does it still need the layers? |
 | small | Qwen3.6 27B (open weights) | DeepInfra (fp8) | A small model: do the layers help it more? |
+| local | gpt-oss 20B (open weights, MXFP4) | Ollama on the laptop | No API and no cost per question: do the layers still help? |
 
 ### Dry run
 
@@ -826,8 +827,9 @@ Two placeholder questions (total orders; canceled orders per state, top 5) in al
 | --- | --- | --- | ---: | --- |
 | strong | 6/6 | 0 | 0.104 | 4–7 s |
 | small | 6/6 | 0 | 0.023 | 9–12 s |
+| local | 6/6 | 9 | none | 10–28 s |
 
-The harness, the tools and both models' tool calling work. Condition C costs most because its context is longest (about 2.5 times A's input tokens).
+The harness, the tools and the models' tool calling work. The local model's first dry run scored 3/6: it found the right canceled orders per state but named the answer's keys itself, which led to the answer-schema check described below. The 9 tool errors of its second dry run are SQL errors, such as a trailing `;` that Trino rejects, and answers sent back by that check; all 6 answers were right in the end. Condition C costs most because its context is longest (about 2.5 times A's input tokens).
 
 ### Results: small model (Qwen3.6 27B)
 
@@ -882,7 +884,76 @@ Where no trap was involved (q02, q04, q07, q09), A was right every time. A also 
 - **q04:** in condition A the model labelled each product `bb50f2e2… (health_beauty)`. All 10 products and amounts were exactly right, but the scorer compared labels exactly. Labels that contain one gold identifier plus extra text now match it; this applies only to long identifiers, not to region or month names. This changed 3 runs of A.
 - **q02, the control question:** three readings of "days from purchase to delivery" appeared: fractional days (the gold answer), the difference of calendar dates, and whole 24-hour periods rounded down, which is up to 4.3% lower. No definition decides between them, so the tolerance was raised from 1% to 5%. This changed 2 runs of A and 2 of B. After the fix the control question is 3/3 in every condition, as a control should be.
 
-**What this shows, for a small model:** given only tables, it answers about 4 questions in 10 correctly, and fails in predictable ways wherever a business definition is involved. Given the definitions, as a metrics layer or as an ontology, it answers 9 or 10 in 10. The definitions matter more than the query interface.
+### Results: local model (gpt-oss 20B, on the laptop)
+
+The same experiment with a model running on the laptop, through Ollama: no API, no cost per question. gpt-oss 20B is an open-weights model with 3.6B parameters active per token, in a 4-bit format (MXFP4). It runs with a 32k context (`just experiment-ollama`), 38% on the laptop's 8 GB GPU (an RTX 4070 Laptop GPU) and the rest on the processor.
+
+One run on 2026-12-28: the same layers and questions, 90 conversations, one at a time, batch `20261228T095456-2b8bbc`.
+
+| Condition | Local: gpt-oss 20B | Small: Qwen3.6 27B | Questions right, local (2 of 3 repeats or more) | Consistency, local | Median tool calls, local |
+| --- | --- | --- | --- | --- | --- |
+| A, tables only | **10/30 (33%)** | 13/30 (43%) | 4/10 | 5/10 | 4 |
+| B, metrics layer | **26/30 (87%)** | 28/30 (93%) | 8/10 | 7/10 | 2 |
+| C, ontology | **27/30 (90%)** | 30/30 (100%) | 9/10 | 7/10 | 3 |
+
+| Question | Kind | A | B | C |
+| --- | --- | --- | --- | --- |
+| q01 top 10 customers by revenue | trap | 0/3 | 3/3 | 3/3 |
+| q02 delivery time by region (control) | metric | 3/3 | 3/3 | 2/3 |
+| q03 revenue by region | trap | 0/3 | 3/3 | 3/3 |
+| q04 top 10 products by revenue | entity | 2/3 | 3/3 | 3/3 |
+| q05 late share by region | trap | 0/3 | 3/3 | 3/3 |
+| q06 repeat customers | trap | 0/3 | 3/3 | 3/3 |
+| q07 same-region orders | entity | 2/3 | 3/3 | 3/3 |
+| q08 monthly units of top product | metric | 0/3 | 3/3 | 1/3 |
+| q09 delivered orders without payment | entity | 3/3 | 1/3 | 3/3 |
+| q10 review score, late vs on time | entity | 0/3 | 1/3 | 3/3 |
+
+**The same traps, the same way.** In condition A, gpt-oss made the small model's mistakes, word for word:
+- revenue as `payment_total` (q01, q03);
+- late by timestamps (q05: Centro-Oeste 7.94% for 6.50%; q10: 2.57 for 2.27);
+- sales of every status (q06: 2,997 for 2,801; q08: 122 units in 2018-01 for 121).
+
+Its other misses in A were careless rather than misled: one `'Delivered'` with a capital letter (q07, answer 0), one no answer, and one top 10 with the wrong filter (q04).
+
+With the layers, the trap questions were right in every run, 24 of 24 across B and C, as they were for the small model. The local model's misses with the layers were of other kinds:
+- **q10 in B, 2 misses:** it ignored the metrics layer's definition of late and compared timestamps itself, giving 2.57. The small model's B misses here came from a gap in the layer instead.
+- **q09 in B, 2 misses:** one answer of 0 instead of 1, and one conversation with no answer.
+- **C, 3 misses:**
+  - q08: once it counted every status (122);
+  - q08: once it wrote a tool call that was not valid JSON, which Ollama rejected with an error;
+  - q02: once it ended with no answer.
+
+**The answer format needed enforcing.** Ollama passes the tool definitions to the model but does not enforce them. In 56 of the 90 conversations, gpt-oss first named the answer's row keys itself (`state`, `canceled_orders`) instead of `label` and `value`. The harness now checks every answer against `submit_answer`'s schema. If it breaks the schema, the model gets an error and can resubmit, at most twice. All 56 were fixed on the first resubmission. The check applies to every model; all 103 answers of the earlier OpenRouter runs pass it, so their results do not change.
+
+**Time.** The local model is free per question, but slower:
+
+| | Local: gpt-oss 20B, laptop | Small: Qwen3.6 27B, OpenRouter |
+| --- | --- | --- |
+| Median time per conversation (A / B / C) | 42 / 38 / 53 s | 20 / 27 / 26 s |
+| Slowest conversation | 729 s | 73 s |
+| Tokens written per second | 22 | 67 |
+| Model time, 90 conversations | 85 min | 40 min |
+| Whole run | about 85 min, one conversation at a time | about 14 min, three at a time |
+| Model time per correct answer | 81 s | 34 s |
+| Cost | none | 0.95 USD |
+
+Each conversation takes about twice as long. Ollama serves one conversation at a time, so a whole run takes about six times longer. The slowest conversation came straight after the malformed tool call.
+
+gpt-oss also used more turns than the small model: a median of 2 to 4 tool calls against 1 to 2. The API resends the whole conversation on every turn, so its input tokens per conversation were higher: 9,156 / 10,354 / 19,486 for A / B / C, against 4,923 / 6,023 / 10,616.
+
+Only 38% of gpt-oss fits on the 8 GB GPU. A smaller model that fits would write faster, but a model that reasons at length before every call writes more tokens, which can cancel the gain. Speed on a laptop depends on how much the model writes as much as on the GPU.
+
+### What the experiment shows
+
+| Condition | Small: Qwen3.6 27B | Local: gpt-oss 20B |
+| --- | --- | --- |
+| A, tables only | 43% | 33% |
+| B, metrics layer | 93% | 87% |
+| C, ontology | 100% | 90% |
+| Trap questions: A / B and C | 1 of 12 / 24 of 24 | 0 of 12 / 24 of 24 |
+
+Given only tables, both models answer 4 questions in 10 correctly, and fail in the same predictable ways wherever a business definition is involved. Given the definitions, as a metrics layer or as an ontology, both answer 8 to 10 in 10, and neither falls into a trap. The definitions matter more than the query interface and more than the model: two different open-weights models, one hosted and one on a laptop, gain about the same.
 
 ---
 
@@ -1057,6 +1128,7 @@ Requirements: Docker Desktop, [`just`](https://just.systems), about 8 GB of free
 | Run the checks | `just access-check`, `just metrics-check`, `just ontology-check` |
 | SQL shell as a given user | `just trino analyst` |
 | Experiment | `just experiment-gold`, `just experiment strong`, `just experiment-report` |
+| Experiment with the local model (Ollama on the host) | `just experiment-ollama`, `just experiment local` |
 | Refresh this report's screenshots | `just report-screenshots` |
 | Databricks: catalog, data, grants | `just databricks-upload`, `just databricks-grants` (needs `DATABRICKS_HOST` and `DATABRICKS_TOKEN` in `.env`) |
 | Databricks: job (bronze, dbt, metric views) | `just databricks-run` |
@@ -1072,7 +1144,7 @@ Logins: Superset `admin`, OpenMetadata `admin@open-metadata.org`, passwords in `
 
 ## 19. What comes next
 
-1. **Phase 6, the experiment:** done for the small model (section 15). The strong model is not run, to save cost.
+1. **Phase 6, the experiment:** done for the small hosted model and a local model (section 15). The strong model is not run, to save cost.
 2. **Phase 7, Databricks bridge:** done (section 16), including two Genie spaces: one over the metric views, one over the metric views and gold.
 3. **Phase 8, Kubernetes:** deferred. The plan is to move the stack to k3d with Helm charts where they exist; phases 2 to 6 must still pass.
 

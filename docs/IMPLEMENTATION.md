@@ -24,10 +24,10 @@ Companion to [PLAN.md](PLAN.md). PLAN.md says what the lab is for; this file rec
 | Ontology access (phase 5) | Ontop queries Trino as a read-only user `ontop` on `lake_analyst`: gold and `semantic`, not bronze | Same pattern as Superset; nothing new in Polaris |
 | Definitions in the ontology (phase 5) | OWL 2 QL cannot say "after" or "more than one", so the mapping's SQL decides who is a `:Sale`, `:LateDelivery` or `:RepeatCustomer`, restating MetricFlow's rules; `rdfs:comment` states them in words. `ontology-check` compares SPARQL with the same reference values as `metrics-check`, so a drift fails. `metrics.ttl` is generated from the Ossie file | Two restatements of a rule, guarded by one set of reference values, instead of one layer reading the other |
 | SHACL checks (phase 5) | No CI service: a Git pre-commit hook (`just hooks`) parses the files and runs the shape tests; `just ontology-check` validates real data | Fast checks where they cannot be forgotten, data checks with the stack |
-| AI provider (phase 6) | OpenRouter through the OpenAI-compatible API (`openai` Python client). One strong model (Claude Sonnet 5.6) and one small open-weights model (Qwen3.6 27B), each pinned to one provider with fallbacks off | One client for both models, and for Ollama later. Pinning the provider keeps repeats on the same weights and quantisation |
+| AI provider (phase 6) | OpenRouter through the OpenAI-compatible API (`openai` Python client). One strong model (Claude Sonnet 5.6) and one small open-weights model (Qwen3.6 27B), each pinned to one provider with fallbacks off | One client for both models, and for the local model in Ollama (gpt-oss 20B, added after the first run). Pinning the provider keeps repeats on the same weights and quantisation |
 | AI question set size (phase 6) | 10 questions: about 4 traps, 3 metric, 3 entity/relationship. Each asked 3 times per condition | Enough to see a difference on the traps, few enough to write and check every gold answer by hand |
 | AI data access (phase 6) | `run_sql` reads gold only, in every condition, as a new `ai` identity (Polaris principal `ai`, catalog role `lake_ai`, Trino catalog `lake_ai`). `query_metric` (B) and `run_sparql` (C) are extra tools on top | The conditions differ only in what the model is told and the extra tool, never in the data it can read. `ai` cannot read `semantic` or `metrics`, so condition A cannot find the answers precomputed |
-| Gold column descriptions | Every gold column is described in dbt and published to dbt docs and OpenMetadata. `persist_docs` stays off, so descriptions are not written into the Iceberg tables | A catalog that people can use on its own. Without table comments, nothing reaches Trino, so condition A of the AI experiment still sees names and types only (checked: the generated contexts did not change) |
+| Gold column descriptions | Every gold column is described in dbt and published to dbt docs and OpenMetadata. `persist_docs` stays off on Trino, so descriptions are not written into the local Iceberg tables. On Databricks, gold writes them to Unity Catalog for Genie (phase 7) | A catalog that people can use on its own. Without table comments, nothing reaches Trino, so condition A of the AI experiment still sees names and types only (checked: the generated contexts did not change) |
 | SHACL data (phase 5) | One purchase month (default 2017-11), fetched from Ontop with SPARQL CONSTRUCT, not the full graph | The full graph is 3.2 million triples, about 8 GB in pySHACL (measured on a 10% slice: 800 MB) |
 
 ## Phase 1: foundations
@@ -412,6 +412,17 @@ The contexts are generated (`just experiment-context`) into [experiment/contexts
 
 The experiment needs `just up-ontology` (Ontop) and `OPENROUTER_API_KEY` in `.env`. Set a credit limit on the key in OpenRouter.
 
+**Local model** (`--model local`): gpt-oss 20B in Ollama on the host, which the tools container reaches at `host.docker.internal:11434`.
+- `just experiment-ollama` creates `gpt-oss-lab` from [experiment/ollama/gpt-oss-lab.Modelfile](../experiment/ollama/gpt-oss-lab.Modelfile): gpt-oss with a 32k context. Ollama's OpenAI-compatible API cannot set the context per request, and its default is too short.
+- In [models.yaml](../experiment/models.yaml), the model entry has:
+  - `api_key_env: null`, as Ollama needs no key;
+  - a 900-second timeout;
+  - `workers: 1`, as Ollama serves one request at a time.
+- `--workers` now defaults to the model's own setting.
+- **Answer schema check:** the harness checks each `submit_answer` against its schema. Each row must be exactly `{label, value}`, and values must be numbers. A breaking answer goes back to the model as an error, at most twice; after that, the last one is recorded as it is.
+  - Ollama does not enforce tool schemas, and gpt-oss named the row keys itself in 56 of 90 conversations. All of them were fixed on resubmission.
+  - All 103 answers of the earlier OpenRouter runs pass the check.
+
 ### Checks so far
 
 - **`just access-check`** (26/26) adds these checks for `ai`:
@@ -433,6 +444,7 @@ The experiment needs `just up-ontology` (Ontop) and `OPENROUTER_API_KEY` in `.en
   | --- | --- | --- | --- | --- |
   | strong (Claude Sonnet 5.6, Anthropic) | 6/6 | 0 | $0.104 | 4–7 s |
   | small (Qwen3.6 27B, DeepInfra fp8) | 6/6 | 0 | $0.023 | 9–12 s |
+  | local (gpt-oss 20B, Ollama) | 6/6 (3/6 before the answer schema check) | 9 | none | 10–28 s |
 
   - Both models called tools and `submit_answer` correctly.
   - In B, both used `query_metric` for the total orders.
@@ -443,6 +455,8 @@ The experiment needs `just up-ontology` (Ontop) and `OPENROUTER_API_KEY` in `.en
 
 - Gold stores region names in Portuguese (`Sul`), while the ontology's SKOS labels are English and Portuguese. That is why labels are matched through the vocabularies.
 - The ontology summary called the geography prefix `geo1:` (rdflib's name for it) and never declared `cat:` or `geo:`. The C context now declares both, as `geo:`.
+- Only 38% of gpt-oss (14 GB with its context) fits on the laptop's 8 GB GPU, where Ollama sees 6.5 GiB free. It writes 22 tokens per second, against 67 for the small model on OpenRouter.
+- A smaller model was tried and stopped after 14 conversations, and its rows were deleted. It was Qwen3.5 9B, with 83% of it on the GPU. It wrote 29 tokens per second but reasoned more, so it was no faster per conversation.
 
 ## Phase 7: Databricks Free Edition
 
@@ -603,6 +617,6 @@ All pass.
 ## Open items for later phases
 
 - Phase 6:
-  - Done: 10 questions with gold SQL ([experiment/questions.yaml](../experiment/questions.yaml)), layers tagged `layers-v1`, small model run (43% / 93% / 100% for A / B / C; [REPORT.md](REPORT.md) section 15).
-  - The strong model is not run, to save cost. Cheaper options if wanted: a local model through Ollama, a partial run (trap questions or 1 repeat), or prompt caching.
+  - Done: 10 questions with gold SQL ([experiment/questions.yaml](../experiment/questions.yaml)), layers tagged `layers-v1`, small model run (43% / 93% / 100% for A / B / C), local model run (gpt-oss 20B in Ollama: 33% / 87% / 90%); [REPORT.md](REPORT.md) section 15.
+  - The strong model is not run, to save cost. Cheaper options if wanted: a partial run (trap questions or 1 repeat), or prompt caching.
   - Candidate fix for `layers-v2`: the metrics layer's `order_id__is_late = false` covers undelivered orders too, which cost condition B two runs of q10. A delivery-status dimension (late, on time, not delivered) would separate them.
