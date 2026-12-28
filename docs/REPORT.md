@@ -1023,6 +1023,21 @@ In numbers: of about 900 lines of dbt models and YAML, 9 lines of SQL and 7 line
   15 of the 16 metrics fit. `average_order_value` (GMV divided by delivered orders) combines two semantic models, so it stays in MetricFlow and in the metric tables. It isn't written a second way.
 - **Groups.** Free Edition's workspace groups cannot receive Unity Catalog grants, so each role is a service principal of its own. The service principals log in with short-lived OAuth secrets, created when needed, so no role password is stored.
 - **Not ported:** Superset, OpenMetadata and the AI experiment harness. Unity Catalog has its own lineage and discovery, and Databricks has its own dashboards. Genie stands in for the experiment, below.
+- **Outside engines cannot reach the data on Free Edition.** A test on 2026-12-28 had the lab's own Spark write a table into Unity Catalog through its Iceberg REST endpoint, as a service principal allowed to write to one schema only. Databricks documents this pattern for managed Iceberg tables, written by an engine of your own instead of Databricks compute.
+
+  On Free Edition it fails before any data moves:
+
+  | Step | Result |
+  | --- | --- |
+  | List tables, read a table's metadata | Allowed, for the principal's own schemas; gold is refused to the writer, as intended |
+  | Storage credentials for the data files | None returned, even to the catalog's owner |
+  | Ask for credentials directly (temporary table credentials API) | "User does not have EXTERNAL USE SCHEMA on Schema 'lakehouse.gold'" |
+  | Create a table through the endpoint | "Not authorized", for the writer and for the owner |
+  | Grant `EXTERNAL USE SCHEMA` | "Not applicable… privilege version of the metastore 1.0" |
+
+  Unity Catalog gives storage credentials to an outside engine only if its principal has `EXTERNAL USE SCHEMA`. Free Edition's metastore uses privilege version 1.0, which has no such privilege. Turning on the metastore's external data access setting makes no difference.
+
+  So on Free Edition, Trino, DuckDB or Spark can read the catalog's metadata, but cannot read or write the data. Whether outside engines can write managed tables remains untested here; it needs a paid workspace. The test was removed afterwards: its code, the `landing` schema and the `lakehouse-writer` service principal. The external access setting was turned back off.
 
 ### Genie: Databricks' own AI over the metric views
 
@@ -1094,7 +1109,10 @@ GMV is 13,221,498.11, there are 6,534 late deliveries and 2,801 repeat customers
 - **Adapters do not ignore each other's settings.** dbt-trino turns dbt-databricks' `table_format: iceberg` into a table property Trino rejects, so the setting is applied on Databricks only.
 - **Ontop already speaks Databricks.** It maps the Databricks JDBC driver to its Spark SQL dialect, so the mapping ran as written.
 - **dbt-databricks does not write column comments on managed Iceberg.** `persist_docs` writes the table comment but skips the columns ("file format parquet does not support that"). Unity Catalog accepts `COMMENT ON COLUMN` on these tables, so a post-hook writes them.
+- **Check the privilege model before planning outside engines.** Reading or writing Unity Catalog data from Trino, DuckDB or your own Spark needs `EXTERNAL USE SCHEMA`, which Free Edition's metastore (privilege version 1.0) cannot grant.
 - **An AI assistant follows its instructions too well.** Genie, told to answer with the metric views, answered by city or category when asked about customers and products.
+
+What these results mean for a real platform with Databricks in it is discussed in [DATABRICKS-NOTES.md](DATABRICKS-NOTES.md). It covers who should own the Iceberg tables, where the definitions should live, how outside engines and models reach the data, and when to use Genie or an outside model.
 
 ---
 
@@ -1163,7 +1181,7 @@ semantic/           Ossie export of the metrics layer (generated, committed)
 ontology/           OWL, SKOS, SHACL, mappings, SPARQL queries, summary for the AI
 experiment/         Questions, models, generated contexts, results report
 scripts/            Checks, OpenMetadata and Superset setup, ontology build, experiment harness, report, Databricks
-docs/               PLAN.md, IMPLEMENTATION.md, this report and its screenshots
+docs/               PLAN.md, IMPLEMENTATION.md, DATABRICKS-NOTES.md, this report and its screenshots
 justfile            Every command
 ```
 

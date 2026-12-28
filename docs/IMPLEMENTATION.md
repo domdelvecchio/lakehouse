@@ -586,6 +586,20 @@ Findings:
 - A new space appears in `list_spaces` only after a short delay.
 - dbt-databricks' `persist_docs` logs "requested to update column comments, but file format parquet does not support that" for managed Iceberg tables and writes only the table comment.
 
+### External write (tried, removed)
+
+A test had the lab's Spark write into Unity Catalog through its Iceberg REST endpoint: one month of local gold orders, then a second month appended.
+- The writer was a service principal `lakehouse-writer`, allowed to write to one schema, `landing`.
+- It logged in with OAuth M2M, and asked for vended credentials.
+
+On Free Edition it cannot work:
+- The endpoint lists tables and serves metadata, but returns no storage credentials, even to the owner.
+- It refuses to create tables, for the writer and the owner alike.
+- The temporary table credentials API asks for `EXTERNAL USE SCHEMA`, and granting that fails with "not applicable… privilege version of the metastore 1.0".
+- Turning on the metastore's external data access setting (`external_access_enabled`) changed nothing.
+
+The test was removed: its code, the `landing` schema and the service principal. The setting is off again. Details are in REPORT.md section 16, and the architecture questions behind the test are in [DATABRICKS-NOTES.md](DATABRICKS-NOTES.md).
+
 ### Check
 
 `just databricks-check` ([scripts/databricks/check.py](../scripts/databricks/check.py)) compares Databricks with the local lakehouse:
